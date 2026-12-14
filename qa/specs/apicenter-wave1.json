@@ -1,0 +1,2534 @@
+{
+ "sheets": [
+  {
+   "sheet_name": "System Admin Test Case",
+   "id": "IT-202612-0100",
+   "description": "System Admin test cases for APICenter Wave 1: seeded systems, identity links, scope rights, machine client rules, audit, DB grants.",
+   "version": 1,
+   "prerequisites": [
+    "API only: use Postman, curl or Playwright request; replace every {{variable}} with the value from the QA lead (not written in this file)",
+    "Cases marked Needs MySQL test DB need a MySQL test DB per module with synthetic legacy rows (no real employee data) and a SELECT-only DB user",
+    "Gateway {{baseUrl}} supplied by the QA lead; Wave 1 modules attendtrack, hr-labor, toyo_recruitment registered",
+    "Wave 1 is read-only: ApprovalWrites OFF and AllowMachineRead OFF"
+   ],
+   "test_data": [
+    {
+     "label": "Base URL",
+     "value": "{{baseUrl}} - from QA lead"
+    },
+    {
+     "label": "Admin company_id",
+     "value": "{{companyId}} - synthetic, from QA lead"
+    },
+    {
+     "label": "Login secret",
+     "value": "<Password - from QA lead (not written in this file)>"
+    },
+    {
+     "label": "Client ID",
+     "value": "{{clientId}} - first-party client"
+    }
+   ],
+   "scenario": "Verify if the System Admin can set up Wave 1 access and the guard rails hold.",
+   "precondition": "Admin account seeded by a human; token via password grant.",
+   "cases": [
+    {
+     "title": "Verify if the System Admin can log in",
+     "flow": "Happy",
+     "precondition": "Admin account active",
+     "steps": [
+      {
+       "step": "POST {{baseUrl}}/connect/token password grant, scope apicenter:admin",
+       "expected": [
+        "200 access_token"
+       ]
+      },
+      {
+       "step": "Check the response headers",
+       "expected": [
+        "No cookie; Cache-Control no-store"
+       ]
+      }
+     ],
+     "code": "ADM-01",
+     "id": "IT-202612-0101"
+    },
+    {
+     "title": "Verify if a non-admin cannot reach admin routes",
+     "flow": "Sad",
+     "precondition": "Regular User token",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"attendtrack:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/admin/systems",
+       "expected": [
+        "403"
+       ]
+      },
+      {
+       "step": "PUT /api/v1/admin/users/{{id}}/systems/attendtrack",
+       "expected": [
+        "403"
+       ]
+      }
+     ],
+     "code": "ADM-02",
+     "id": "IT-202612-0102"
+    },
+    {
+     "title": "Verify if the three Wave 1 systems and their four scopes each are seeded",
+     "flow": "Happy",
+     "precondition": "Identity DB migrated (SeedWave1Systems). Admin token",
+     "steps": [
+      {
+       "step": "Get a token for the Admin with scopes \"apicenter:admin\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET /api/v1/admin/systems",
+       "expected": [
+        "attendtrack, hr-labor, toyo_recruitment listed"
+       ]
+      },
+      {
+       "step": "Check scopes of each",
+       "expected": [
+        "Each has read, write, approve and sensitive (4 scopes)"
+       ]
+      },
+      {
+       "step": "Run the migration again",
+       "expected": [
+        "No duplicates (idempotent)"
+       ]
+      }
+     ],
+     "code": "ADM-03",
+     "id": "IT-202612-0103"
+    },
+    {
+     "title": "Verify if the Admin can link a user with a canonical legacy id",
+     "flow": "Happy",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). ",
+     "steps": [
+      {
+       "step": "Get a token for the Admin with scopes \"apicenter:admin\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "PUT /api/v1/admin/users/{{userId}}/systems/hr-labor {legacyUserId:\"123\"}",
+       "expected": [
+        "Accepted"
+       ]
+      },
+      {
+       "step": "PUT for toyo_recruitment {legacyUserId:\"456\"}",
+       "expected": [
+        "Accepted"
+       ]
+      },
+      {
+       "step": "The user calls the module list",
+       "expected": [
+        "200"
+       ]
+      }
+     ],
+     "code": "ADM-04",
+     "id": "IT-202612-0104"
+    },
+    {
+     "title": "Verify if non-canonical legacy ids are rejected for hr-labor and toyo_recruitment links",
+     "flow": "Sad",
+     "precondition": "Admin token",
+     "steps": [
+      {
+       "step": "Get a token for the Admin with scopes \"apicenter:admin\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "PUT .../systems/hr-labor {legacyUserId:\"0123\"}",
+       "expected": [
+        "422"
+       ]
+      },
+      {
+       "step": "PUT with \" 123\" (leading space) and \"12 3\"",
+       "expected": [
+        "422"
+       ]
+      },
+      {
+       "step": "PUT .../systems/toyo_recruitment {legacyUserId:\"0123\"}",
+       "expected": [
+        "422"
+       ]
+      },
+      {
+       "step": "PUT with empty string, 300 characters, <script>alert(1)</script>",
+       "expected": [
+        "422; payload not echoed raw"
+       ]
+      }
+     ],
+     "code": "ADM-05",
+     "id": "IT-202612-0105"
+    },
+    {
+     "title": "Verify if bulk import of links needs Admin approval",
+     "flow": "Sad",
+     "precondition": "Regular User and Admin tokens",
+     "steps": [
+      {
+       "step": "Get a token for a Regular User with scopes \"attendtrack:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "Bulk link import as the Regular User",
+       "expected": [
+        "403"
+       ]
+      },
+      {
+       "step": "Get a token for the Admin with scopes \"apicenter:admin\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "Bulk link import as Admin",
+       "expected": [
+        "Handled by the existing approval flow; no link is active before approval"
+       ]
+      }
+     ],
+     "code": "ADM-06",
+     "id": "IT-202612-0106"
+    },
+    {
+     "title": "Verify if the Admin can grant a user sensitive scope and revoke it",
+     "flow": "Happy",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). ",
+     "steps": [
+      {
+       "step": "Get a token for the Admin with scopes \"apicenter:admin\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "Grant hr-labor:sensitive to the user",
+       "expected": [
+        "Granted; audit row written"
+       ]
+      },
+      {
+       "step": "User gets a new token and calls GET case_approvals",
+       "expected": [
+        "200"
+       ]
+      },
+      {
+       "step": "Revoke and repeat after token refresh",
+       "expected": [
+        "403"
+       ]
+      }
+     ],
+     "code": "ADM-07",
+     "id": "IT-202612-0107"
+    },
+    {
+     "title": "Verify if the audit log records denied disciplinary reads without personal data",
+     "flow": "Happy",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). One denied call from the Regular User case",
+     "steps": [
+      {
+       "step": "Get a token for the Admin with scopes \"apicenter:admin\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET /api/v1/admin/audit for the denied call",
+       "expected": [
+        "Row with caller id, system hr-labor, resource, 403, time"
+       ]
+      },
+      {
+       "step": "Inspect the row",
+       "expected": [
+        "No offense data, no S, G or X values"
+       ]
+      }
+     ],
+     "code": "ADM-08",
+     "id": "IT-202612-0108"
+    },
+    {
+     "title": "Verify if the Admin cannot create a machine client with a Wave 1 scope",
+     "flow": "Sad",
+     "precondition": "Admin token; AllowMachineRead off",
+     "steps": [
+      {
+       "step": "Get a token for the Admin with scopes \"apicenter:admin\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "POST /api/v1/admin/clients with client_credentials and scope attendtrack:read",
+       "expected": [
+        "422 machine read not enabled"
+       ]
+      },
+      {
+       "step": "Repeat for hr-labor:read, toyo_recruitment:read and the :sensitive scopes",
+       "expected": [
+        "422 each"
+       ]
+      }
+     ],
+     "code": "ADM-09",
+     "id": "IT-202612-0109"
+    },
+    {
+     "title": "Verify if approve scope of a Wave 1 system cannot change data",
+     "flow": "Sad",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Admin token and a pending item",
+     "steps": [
+      {
+       "step": "Get a token for the Admin with scopes \"apicenter:admin\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "Request a user token with attendtrack:approve, then POST approve on a pending item",
+       "expected": [
+        "405 or 403; nothing written to MySQL"
+       ]
+      }
+     ],
+     "code": "ADM-10",
+     "id": "IT-202612-0110"
+    },
+    {
+     "title": "Verify if a missing module connection string stops startup without leaking secrets",
+     "flow": "Sad",
+     "precondition": "Test host where an env var can be unset",
+     "steps": [
+      {
+       "step": "Unset ConnectionStrings__HrLabor and start the host",
+       "expected": [
+        "Startup fails naming the key only; no connection string or password in the log"
+       ]
+      }
+     ],
+     "code": "ADM-11",
+     "id": "IT-202612-0111"
+    },
+    {
+     "title": "Verify if the module DB users are SELECT only",
+     "flow": "Sad",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Real grants of the test DB users",
+     "steps": [
+      {
+       "step": "Attempt INSERT, UPDATE, DELETE and CREATE TABLE as each module user",
+       "expected": [
+        "Each fails with a privilege error"
+       ]
+      },
+      {
+       "step": "Attempt SELECT on excluded tables (sessions, api_clients, login_otps) and token columns",
+       "expected": [
+        "Denied where grants apply"
+       ]
+      }
+     ],
+     "code": "ADM-12",
+     "id": "IT-202612-0112"
+    },
+    {
+     "title": "Verify if a duplicate link submit and an unknown user are handled",
+     "flow": "Sad",
+     "precondition": "Admin token",
+     "steps": [
+      {
+       "step": "Get a token for the Admin with scopes \"apicenter:admin\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "Send the same PUT link twice",
+       "expected": [
+        "Second call is idempotent or 409; one row only"
+       ]
+      },
+      {
+       "step": "PUT for an unknown user guid",
+       "expected": [
+        "404"
+       ]
+      }
+     ],
+     "code": "ADM-13",
+     "id": "IT-202612-0113"
+    },
+    {
+     "title": "Verify if rate limiting returns 429 on Wave 1 read endpoints",
+     "flow": "Sad",
+     "precondition": "Regular User token",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"attendtrack:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "Send requests past the configured limit",
+       "expected": [
+        "429 with Retry-After; normal calls work after the window"
+       ]
+      }
+     ],
+     "code": "ADM-14",
+     "id": "IT-202612-0114"
+    }
+   ]
+  },
+  {
+   "sheet_name": "Approver Test Case",
+   "id": "IT-202612-0200",
+   "description": "Approver test cases for APICenter Wave 1 inbox: seven read-only flows across attendtrack, hr-labor, toyo_recruitment.",
+   "version": 1,
+   "prerequisites": [
+    "API only: use Postman, curl or Playwright request; replace every {{variable}} with the value from the QA lead (not written in this file)",
+    "Cases marked Needs MySQL test DB need a MySQL test DB per module with synthetic legacy rows (no real employee data) and a SELECT-only DB user",
+    "Gateway {{baseUrl}} supplied by the QA lead; Wave 1 modules attendtrack, hr-labor, toyo_recruitment registered",
+    "Wave 1 is read-only: ApprovalWrites OFF and AllowMachineRead OFF"
+   ],
+   "test_data": [
+    {
+     "label": "Base URL",
+     "value": "{{baseUrl}} - from QA lead"
+    },
+    {
+     "label": "Approver company_id",
+     "value": "{{companyId}} - synthetic, from QA lead"
+    },
+    {
+     "label": "Login secret",
+     "value": "<Password - from QA lead (not written in this file)>"
+    },
+    {
+     "label": "Client ID",
+     "value": "{{clientId}} - first-party client"
+    }
+   ],
+   "scenario": "Verify if an Approver sees pending items only on their own turn and cannot decide them.",
+   "precondition": "Approver account linked in each module (legacy id = company_id).",
+   "cases": [
+    {
+     "title": "Verify if the Approver can log in and read the inbox",
+     "flow": "Happy",
+     "precondition": "Approver account with a link in each module",
+     "steps": [
+      {
+       "step": "Get a token for the Approver with scopes \"attendtrack:read hr-labor:read toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending",
+       "expected": [
+        "200 paged list (may be empty)"
+       ]
+      }
+     ],
+     "code": "APR-01",
+     "id": "IT-202612-0201"
+    },
+    {
+     "title": "Verify if the Approver cannot log in with a wrong password and login is throttled",
+     "flow": "Sad",
+     "precondition": "Approver account active",
+     "steps": [
+      {
+       "step": "POST {{baseUrl}}/connect/token with a wrong password",
+       "expected": [
+        "400 invalid_grant, generic message"
+       ]
+      },
+      {
+       "step": "Repeat past the limit",
+       "expected": [
+        "429 or lockout; same generic message"
+       ]
+      }
+     ],
+     "code": "APR-02",
+     "id": "IT-202612-0202"
+    },
+    {
+     "title": "Verify if the Approver sees a pending attendtrack request_forms (checker stage A) item only on their turn",
+     "flow": "Happy",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Synthetic item: pending_checked with checked_by_employee_id = approver, no decision yet",
+     "steps": [
+      {
+       "step": "Get a token for the current Approver with scopes \"attendtrack:read hr-labor:read toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending?type=request_form",
+       "expected": [
+        "Item present once; Title has no person names or offense text; Amount is null for final dispositions"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/{{itemId}}",
+       "expected": [
+        "200 with the same item"
+       ]
+      }
+     ],
+     "code": "APR-03",
+     "id": "IT-202612-0203"
+    },
+    {
+     "title": "Verify if the attendtrack request_forms (checker stage A) item is hidden from other approvers and before their turn",
+     "flow": "Sad",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Same item; a second approver later in the chain, and an unrelated user",
+     "steps": [
+      {
+       "step": "Get a token for the later Approver with scopes \"attendtrack:read hr-labor:read toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending?type=request_form",
+       "expected": [
+        "Item absent (not their turn yet)"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/{{itemId}}",
+       "expected": [
+        "404"
+       ]
+      },
+      {
+       "step": "Get a token for an unrelated user with scopes \"attendtrack:read hr-labor:read toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending?type=request_form",
+       "expected": [
+        "Item absent"
+       ]
+      }
+     ],
+     "code": "APR-04",
+     "id": "IT-202612-0204"
+    },
+    {
+     "title": "Verify if the Approver sees a pending attendtrack request_forms (extra checker B or approver stage C) item only on their turn",
+     "flow": "Happy",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Synthetic item: pending_checked with an undecided checker row in turn, or pending_approved with approved_by_employee_id = approver",
+     "steps": [
+      {
+       "step": "Get a token for the current Approver with scopes \"attendtrack:read hr-labor:read toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending?type=request_form",
+       "expected": [
+        "Item present once; Title has no person names or offense text; Amount is null for final dispositions"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/{{itemId}}",
+       "expected": [
+        "200 with the same item"
+       ]
+      }
+     ],
+     "code": "APR-05",
+     "id": "IT-202612-0205"
+    },
+    {
+     "title": "Verify if the attendtrack request_forms (extra checker B or approver stage C) item is hidden from other approvers and before their turn",
+     "flow": "Sad",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Same item; a second approver later in the chain, and an unrelated user",
+     "steps": [
+      {
+       "step": "Get a token for the later Approver with scopes \"attendtrack:read hr-labor:read toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending?type=request_form",
+       "expected": [
+        "Item absent (not their turn yet)"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/{{itemId}}",
+       "expected": [
+        "404"
+       ]
+      },
+      {
+       "step": "Get a token for an unrelated user with scopes \"attendtrack:read hr-labor:read toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending?type=request_form",
+       "expected": [
+        "Item absent"
+       ]
+      }
+     ],
+     "code": "APR-06",
+     "id": "IT-202612-0206"
+    },
+    {
+     "title": "Verify if the Approver sees a pending attendtrack schedule_change_batches item only on their turn",
+     "flow": "Happy",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Synthetic item: batch status pending and the approver holds the role",
+     "steps": [
+      {
+       "step": "Get a token for the current Approver with scopes \"attendtrack:read hr-labor:read toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending?type=schedule_batch",
+       "expected": [
+        "Item present once; Title has no person names or offense text; Amount is null for final dispositions"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/{{itemId}}",
+       "expected": [
+        "200 with the same item"
+       ]
+      }
+     ],
+     "code": "APR-07",
+     "id": "IT-202612-0207"
+    },
+    {
+     "title": "Verify if the attendtrack schedule_change_batches item is hidden from other approvers and before their turn",
+     "flow": "Sad",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Same item; a second approver later in the chain, and an unrelated user",
+     "steps": [
+      {
+       "step": "Get a token for the later Approver with scopes \"attendtrack:read hr-labor:read toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending?type=schedule_batch",
+       "expected": [
+        "Item absent (not their turn yet)"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/{{itemId}}",
+       "expected": [
+        "404"
+       ]
+      },
+      {
+       "step": "Get a token for an unrelated user with scopes \"attendtrack:read hr-labor:read toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending?type=schedule_batch",
+       "expected": [
+        "Item absent"
+       ]
+      }
+     ],
+     "code": "APR-08",
+     "id": "IT-202612-0208"
+    },
+    {
+     "title": "Verify if the Approver sees a pending hr-labor case_approvals item only on their turn",
+     "flow": "Happy",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Synthetic item: approvals.username = approver, status pending, level not done",
+     "steps": [
+      {
+       "step": "Get a token for the current Approver with scopes \"attendtrack:read hr-labor:read toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending?type=hr_case",
+       "expected": [
+        "Item present once; Title has no person names or offense text; Amount is null for final dispositions"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/{{itemId}}",
+       "expected": [
+        "200 with the same item"
+       ]
+      }
+     ],
+     "code": "APR-09",
+     "id": "IT-202612-0209"
+    },
+    {
+     "title": "Verify if the hr-labor case_approvals item is hidden from other approvers and before their turn",
+     "flow": "Sad",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Same item; a second approver later in the chain, and an unrelated user",
+     "steps": [
+      {
+       "step": "Get a token for the later Approver with scopes \"attendtrack:read hr-labor:read toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending?type=hr_case",
+       "expected": [
+        "Item absent (not their turn yet)"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/{{itemId}}",
+       "expected": [
+        "404"
+       ]
+      },
+      {
+       "step": "Get a token for an unrelated user with scopes \"attendtrack:read hr-labor:read toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending?type=hr_case",
+       "expected": [
+        "Item absent"
+       ]
+      }
+     ],
+     "code": "APR-10",
+     "id": "IT-202612-0210"
+    },
+    {
+     "title": "Verify if the Approver sees a pending toyo personnel_requests item only on their turn",
+     "flow": "Happy",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Synthetic item: request pending_approval, token pending on the current step, not expired, is_test=0",
+     "steps": [
+      {
+       "step": "Get a token for the current Approver with scopes \"attendtrack:read hr-labor:read toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending?type=personnel_request",
+       "expected": [
+        "Item present once; Title has no person names or offense text; Amount is null for final dispositions"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/{{itemId}}",
+       "expected": [
+        "200 with the same item"
+       ]
+      }
+     ],
+     "code": "APR-11",
+     "id": "IT-202612-0211"
+    },
+    {
+     "title": "Verify if the toyo personnel_requests item is hidden from other approvers and before their turn",
+     "flow": "Sad",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Same item; a second approver later in the chain, and an unrelated user",
+     "steps": [
+      {
+       "step": "Get a token for the later Approver with scopes \"attendtrack:read hr-labor:read toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending?type=personnel_request",
+       "expected": [
+        "Item absent (not their turn yet)"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/{{itemId}}",
+       "expected": [
+        "404"
+       ]
+      },
+      {
+       "step": "Get a token for an unrelated user with scopes \"attendtrack:read hr-labor:read toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending?type=personnel_request",
+       "expected": [
+        "Item absent"
+       ]
+      }
+     ],
+     "code": "APR-12",
+     "id": "IT-202612-0212"
+    },
+    {
+     "title": "Verify if the Approver sees a pending toyo employee_transfers item only on their turn",
+     "flow": "Happy",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Synthetic item: status pending_approval with the pending token of the approver",
+     "steps": [
+      {
+       "step": "Get a token for the current Approver with scopes \"attendtrack:read hr-labor:read toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending?type=employee_transfer",
+       "expected": [
+        "Item present once; Title has no person names or offense text; Amount is null for final dispositions"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/{{itemId}}",
+       "expected": [
+        "200 with the same item"
+       ]
+      }
+     ],
+     "code": "APR-13",
+     "id": "IT-202612-0213"
+    },
+    {
+     "title": "Verify if the toyo employee_transfers item is hidden from other approvers and before their turn",
+     "flow": "Sad",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Same item; a second approver later in the chain, and an unrelated user",
+     "steps": [
+      {
+       "step": "Get a token for the later Approver with scopes \"attendtrack:read hr-labor:read toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending?type=employee_transfer",
+       "expected": [
+        "Item absent (not their turn yet)"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/{{itemId}}",
+       "expected": [
+        "404"
+       ]
+      },
+      {
+       "step": "Get a token for an unrelated user with scopes \"attendtrack:read hr-labor:read toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending?type=employee_transfer",
+       "expected": [
+        "Item absent"
+       ]
+      }
+     ],
+     "code": "APR-14",
+     "id": "IT-202612-0214"
+    },
+    {
+     "title": "Verify if the Approver sees a pending toyo final_dispositions and job_offers item only on their turn",
+     "flow": "Happy",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Synthetic item: approver matched through hr_staff.id (hr_staff.user_id then users.company_id)",
+     "steps": [
+      {
+       "step": "Get a token for the current Approver with scopes \"attendtrack:read hr-labor:read toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending?type=final_disposition",
+       "expected": [
+        "Item present once; Title has no person names or offense text; Amount is null for final dispositions"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/{{itemId}}",
+       "expected": [
+        "200 with the same item"
+       ]
+      }
+     ],
+     "code": "APR-15",
+     "id": "IT-202612-0215"
+    },
+    {
+     "title": "Verify if the toyo final_dispositions and job_offers item is hidden from other approvers and before their turn",
+     "flow": "Sad",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Same item; a second approver later in the chain, and an unrelated user",
+     "steps": [
+      {
+       "step": "Get a token for the later Approver with scopes \"attendtrack:read hr-labor:read toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending?type=final_disposition",
+       "expected": [
+        "Item absent (not their turn yet)"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/{{itemId}}",
+       "expected": [
+        "404"
+       ]
+      },
+      {
+       "step": "Get a token for an unrelated user with scopes \"attendtrack:read hr-labor:read toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending?type=final_disposition",
+       "expected": [
+        "Item absent"
+       ]
+      }
+     ],
+     "code": "APR-16",
+     "id": "IT-202612-0216"
+    },
+    {
+     "title": "Verify if toyo expired tokens and pending_hr_check requests are absent from the inbox",
+     "flow": "Sad",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Synthetic toyo token with expires_at in the past; transfer in pending_hr_check",
+     "steps": [
+      {
+       "step": "Get a token for the Approver with scopes \"toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending",
+       "expected": [
+        "Neither item listed"
+       ]
+      }
+     ],
+     "code": "APR-17",
+     "id": "IT-202612-0217"
+    },
+    {
+     "title": "Verify if orphan tables and test rows never appear in the inbox",
+     "flow": "Sad",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Rows in disciplinary_report_approvals, violation_cases, toyo disposition; a personnel_request with is_test=1",
+     "steps": [
+      {
+       "step": "Get a token for the Approver with scopes \"hr-labor:read hr-labor:sensitive toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending",
+       "expected": [
+        "None of these rows listed"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/disciplinary_report_approvals",
+       "expected": [
+        "Readable as a plain resource with sensitive scope only"
+       ]
+      }
+     ],
+     "code": "APR-18",
+     "id": "IT-202612-0218"
+    },
+    {
+     "title": "Verify if hr-labor approvals appear once per case",
+     "flow": "Happy",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). One approvals row per case with status pending, level not done",
+     "steps": [
+      {
+       "step": "Get a token for the Approver with scopes \"hr-labor:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending?type=hr_case",
+       "expected": [
+        "One item per case number, no duplicates"
+       ]
+      }
+     ],
+     "code": "APR-19",
+     "id": "IT-202612-0219"
+    },
+    {
+     "title": "Verify if approve and reject are refused and write nothing",
+     "flow": "Sad",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Pending item for the Approver; row hash taken in MySQL first",
+     "steps": [
+      {
+       "step": "Get a token for the Approver with scopes \"attendtrack:read hr-labor:read toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "POST /api/v1/approvals/{{itemId}}/approve and /reject with a reason",
+       "expected": [
+        "405 (or 403 feature off) for every flow"
+       ]
+      },
+      {
+       "step": "Compare the legacy row hash after",
+       "expected": [
+        "Unchanged; no history, token or e-mail row written"
+       ]
+      }
+     ],
+     "code": "APR-20",
+     "id": "IT-202612-0220"
+    },
+    {
+     "title": "Verify if an item is not shown when the legacy approver id is empty and only the e-mail matches",
+     "flow": "Sad",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Item whose approver_employee_id is empty but e-mail equals the Approver's",
+     "steps": [
+      {
+       "step": "Get a token for the Approver with scopes \"toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending",
+       "expected": [
+        "Item absent (employee id matching only)"
+       ]
+      }
+     ],
+     "code": "APR-21",
+     "id": "IT-202612-0221"
+    },
+    {
+     "title": "Verify if inbox paging works and unknown parameters are rejected",
+     "flow": "Sad",
+     "precondition": "Several pending items",
+     "steps": [
+      {
+       "step": "Get a token for the Approver with scopes \"attendtrack:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending?pageSize=1&page=2",
+       "expected": [
+        "One item, total correct"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending?foo=1",
+       "expected": [
+        "422"
+       ]
+      }
+     ],
+     "code": "APR-22",
+     "id": "IT-202612-0222"
+    },
+    {
+     "title": "Verify if the Approver cannot read Wave 1 data without the module scope",
+     "flow": "Sad",
+     "precondition": "Approver has no hr-labor scope",
+     "steps": [
+      {
+       "step": "Get a token for the Approver with scopes \"attendtrack:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/basic_profile",
+       "expected": [
+        "403 missing_scope"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending",
+       "expected": [
+        "Contains no hr-labor items"
+       ]
+      }
+     ],
+     "code": "APR-23",
+     "id": "IT-202612-0223"
+    }
+   ]
+  },
+  {
+   "sheet_name": "Regular User Test Case",
+   "id": "IT-202612-0300",
+   "description": "Regular User test cases for APICenter Wave 1 (attendtrack, hr-labor, toyo_recruitment): read, paging, filters, field gating, IDOR, identity link.",
+   "version": 1,
+   "prerequisites": [
+    "API only: use Postman, curl or Playwright request; replace every {{variable}} with the value from the QA lead (not written in this file)",
+    "Cases marked Needs MySQL test DB need a MySQL test DB per module with synthetic legacy rows (no real employee data) and a SELECT-only DB user",
+    "Gateway {{baseUrl}} supplied by the QA lead; Wave 1 modules attendtrack, hr-labor, toyo_recruitment registered",
+    "Wave 1 is read-only: ApprovalWrites OFF and AllowMachineRead OFF"
+   ],
+   "test_data": [
+    {
+     "label": "Base URL",
+     "value": "{{baseUrl}} - from QA lead"
+    },
+    {
+     "label": "User company_id",
+     "value": "{{companyId}} - synthetic, from QA lead"
+    },
+    {
+     "label": "Login secret",
+     "value": "<Password - from QA lead (not written in this file)>"
+    },
+    {
+     "label": "Client ID",
+     "value": "{{clientId}} - first-party client"
+    }
+   ],
+   "scenario": "Verify if a Regular User can read Wave 1 data within the rights and nothing more.",
+   "precondition": "Regular User has an APICenter account; token via password grant.",
+   "cases": [
+    {
+     "title": "Verify if a Regular User with attendtrack:read can list and get Attendtrack resources",
+     "flow": "Happy",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). User linked to attendtrack (legacy id = company_id); scope attendtrack:read",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"attendtrack:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/employee_profiles",
+       "expected": [
+        "200 paged list: items, page, pageSize, total",
+        "Timestamps carry an offset (+00:00 for attendtrack and hr-labor, +08:00 for toyo_recruitment)"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/employee_profiles/{{id}} with an id from the list",
+       "expected": [
+        "200 with the same item"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/request_forms",
+       "expected": [
+        "200 paged list; rows with removed=1, deleted_at set or is_test=1 are absent"
+       ]
+      },
+      {
+       "step": "Repeat for every resource of the module (9 / 19 / 26)",
+       "expected": [
+        "Each returns 200 (hr-labor disciplinary resources: see the 403 case)"
+       ]
+      }
+     ],
+     "code": "USR-01",
+     "id": "IT-202612-0301"
+    },
+    {
+     "title": "Verify if paging works on Attendtrack lists",
+     "flow": "Happy",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). ",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"attendtrack:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/employee_profiles?page=1&pageSize=2",
+       "expected": [
+        "At most 2 items; total, page, pageSize present"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/employee_profiles?page=2&pageSize=2",
+       "expected": [
+        "Next set of items, no overlap with page 1"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/employee_profiles?page=99999&pageSize=2",
+       "expected": [
+        "200 with empty items, not an error"
+       ]
+      }
+     ],
+     "code": "USR-02",
+     "id": "IT-202612-0302"
+    },
+    {
+     "title": "Verify if invalid paging and unknown query parameters are rejected on Attendtrack",
+     "flow": "Sad",
+     "precondition": "Scope attendtrack:read",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"attendtrack:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/employee_profiles?pageSize=0, then pageSize=100000, then page=-1, then page=abc",
+       "expected": [
+        "Each returns 422 problem+json naming the field"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/employee_profiles?notAParam=1",
+       "expected": [
+        "422 (never silently ignored)"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/employee_profiles?sort=hiddenColumn, then ?filter[id]=1 OR 1=1",
+       "expected": [
+        "422; no SQL error text, no stack trace"
+       ]
+      }
+     ],
+     "code": "USR-03",
+     "id": "IT-202612-0303"
+    },
+    {
+     "title": "Verify if Attendtrack S fields are hidden without attendtrack:sensitive and shown with it",
+     "flow": "Happy",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Synthetic row with S field values",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"attendtrack:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/request_forms/{{id}} (read scope only)",
+       "expected": [
+        "Field remarks (class S) is absent from the body"
+       ]
+      },
+      {
+       "step": "Get a token for the test user with scopes \"attendtrack:read attendtrack:sensitive\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET the same item with the sensitive token",
+       "expected": [
+        "Field remarks appears with the synthetic value"
+       ]
+      },
+      {
+       "step": "Search the whole body for tin_no, sss_no, mid_no, philhealth_no, token, otp, signature, signature_data, path, ip_address, user_agent",
+       "expected": [
+        "None of these fields or values appear in either response (classes G and X are never exposed)"
+       ]
+      }
+     ],
+     "code": "USR-04",
+     "id": "IT-202612-0304"
+    },
+    {
+     "title": "Verify if G and X fields never appear on any Attendtrack resource, even with sensitive scope",
+     "flow": "Sad",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). ",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"attendtrack:read attendtrack:sensitive\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET every list and one item of every resource in attendtrack with the sensitive token",
+       "expected": [
+        "200 each"
+       ]
+      },
+      {
+       "step": "Search the whole body for tin_no, sss_no, mid_no, philhealth_no, token, otp, signature, signature_data, path, ip_address, user_agent",
+       "expected": [
+        "No match in any response (contract grep is clean)"
+       ]
+      },
+      {
+       "step": "Check the API log and audit rows for the calls",
+       "expected": [
+        "No S, G or X values stored; no tokens or secrets"
+       ]
+      }
+     ],
+     "code": "USR-05",
+     "id": "IT-202612-0305"
+    },
+    {
+     "title": "Verify if excluded Attendtrack tables return 404",
+     "flow": "Sad",
+     "precondition": "Scope attendtrack:read",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"attendtrack:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/users, /sessions, /password_reset_tokens, /migrations",
+       "expected": [
+        "404 for each (no data, no table-exists hint)"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/employee_profiles/abc, /0, /-1 and /99999999999999999999",
+       "expected": [
+        "404 or 422 (id is a long); never 500"
+       ]
+      }
+     ],
+     "code": "USR-06",
+     "id": "IT-202612-0306"
+    },
+    {
+     "title": "Verify if a Regular User cannot read Attendtrack without the attendtrack:read scope or a token",
+     "flow": "Sad",
+     "precondition": "Token for the same user with another module's scope only",
+     "steps": [
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/employee_profiles without Authorization",
+       "expected": [
+        "401"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/employee_profiles with an expired token",
+       "expected": [
+        "401"
+       ]
+      },
+      {
+       "step": "Get a token for the test user with scopes \"sample:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/employee_profiles with the wrong-scope token",
+       "expected": [
+        "403 missing_scope"
+       ]
+      }
+     ],
+     "code": "USR-07",
+     "id": "IT-202612-0307"
+    },
+    {
+     "title": "Verify if a Regular User not linked to Attendtrack cannot read it",
+     "flow": "Sad",
+     "precondition": "User has no link row for attendtrack",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"attendtrack:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/employee_profiles",
+       "expected": [
+        "403 not linked; no data and no other user's link info"
+       ]
+      }
+     ],
+     "code": "USR-08",
+     "id": "IT-202612-0308"
+    },
+    {
+     "title": "Verify if a Regular User with hr-labor:read can list and get HR-Labor resources",
+     "flow": "Happy",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). User linked to hr-labor (legacy id = company_id); scope hr-labor:read",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"hr-labor:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/basic_profile",
+       "expected": [
+        "200 paged list: items, page, pageSize, total",
+        "Timestamps carry an offset (+00:00 for attendtrack and hr-labor, +08:00 for toyo_recruitment)"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/basic_profile/{{id}} with an id from the list",
+       "expected": [
+        "200 with the same item"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/contact_details",
+       "expected": [
+        "200 paged list; rows with removed=1, deleted_at set or is_test=1 are absent"
+       ]
+      },
+      {
+       "step": "Repeat for every resource of the module (9 / 19 / 26)",
+       "expected": [
+        "Each returns 200 (hr-labor disciplinary resources: see the 403 case)"
+       ]
+      }
+     ],
+     "code": "USR-09",
+     "id": "IT-202612-0309"
+    },
+    {
+     "title": "Verify if paging works on HR-Labor lists",
+     "flow": "Happy",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). ",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"hr-labor:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/basic_profile?page=1&pageSize=2",
+       "expected": [
+        "At most 2 items; total, page, pageSize present"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/basic_profile?page=2&pageSize=2",
+       "expected": [
+        "Next set of items, no overlap with page 1"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/basic_profile?page=99999&pageSize=2",
+       "expected": [
+        "200 with empty items, not an error"
+       ]
+      }
+     ],
+     "code": "USR-10",
+     "id": "IT-202612-0310"
+    },
+    {
+     "title": "Verify if invalid paging and unknown query parameters are rejected on HR-Labor",
+     "flow": "Sad",
+     "precondition": "Scope hr-labor:read",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"hr-labor:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/basic_profile?pageSize=0, then pageSize=100000, then page=-1, then page=abc",
+       "expected": [
+        "Each returns 422 problem+json naming the field"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/basic_profile?notAParam=1",
+       "expected": [
+        "422 (never silently ignored)"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/basic_profile?sort=hiddenColumn, then ?filter[id]=1 OR 1=1",
+       "expected": [
+        "422; no SQL error text, no stack trace"
+       ]
+      }
+     ],
+     "code": "USR-11",
+     "id": "IT-202612-0311"
+    },
+    {
+     "title": "Verify if HR-Labor S fields are hidden without hr-labor:sensitive and shown with it",
+     "flow": "Happy",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Synthetic row with S field values",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"hr-labor:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/contact_details/{{id}} (read scope only)",
+       "expected": [
+        "Field personal_email (class S) is absent from the body"
+       ]
+      },
+      {
+       "step": "Get a token for the test user with scopes \"hr-labor:read hr-labor:sensitive\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET the same item with the sensitive token",
+       "expected": [
+        "Field personal_email appears with the synthetic value"
+       ]
+      },
+      {
+       "step": "Search the whole body for tin_no, sss_no, mid_no, philhealth_no, token, otp, signature, signature_data, path, ip_address, user_agent",
+       "expected": [
+        "None of these fields or values appear in either response (classes G and X are never exposed)"
+       ]
+      }
+     ],
+     "code": "USR-12",
+     "id": "IT-202612-0312"
+    },
+    {
+     "title": "Verify if G and X fields never appear on any HR-Labor resource, even with sensitive scope",
+     "flow": "Sad",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). ",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"hr-labor:read hr-labor:sensitive\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET every list and one item of every resource in hr-labor with the sensitive token",
+       "expected": [
+        "200 each"
+       ]
+      },
+      {
+       "step": "Search the whole body for tin_no, sss_no, mid_no, philhealth_no, token, otp, signature, signature_data, path, ip_address, user_agent",
+       "expected": [
+        "No match in any response (contract grep is clean)"
+       ]
+      },
+      {
+       "step": "Check the API log and audit rows for the calls",
+       "expected": [
+        "No S, G or X values stored; no tokens or secrets"
+       ]
+      }
+     ],
+     "code": "USR-13",
+     "id": "IT-202612-0313"
+    },
+    {
+     "title": "Verify if excluded HR-Labor tables return 404",
+     "flow": "Sad",
+     "precondition": "Scope hr-labor:read",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"hr-labor:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/users, /sessions, /password_reset_tokens, /migrations",
+       "expected": [
+        "404 for each (no data, no table-exists hint)"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/basic_profile/abc, /0, /-1 and /99999999999999999999",
+       "expected": [
+        "404 or 422 (id is a long); never 500"
+       ]
+      }
+     ],
+     "code": "USR-14",
+     "id": "IT-202612-0314"
+    },
+    {
+     "title": "Verify if a Regular User cannot read HR-Labor without the hr-labor:read scope or a token",
+     "flow": "Sad",
+     "precondition": "Token for the same user with another module's scope only",
+     "steps": [
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/basic_profile without Authorization",
+       "expected": [
+        "401"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/basic_profile with an expired token",
+       "expected": [
+        "401"
+       ]
+      },
+      {
+       "step": "Get a token for the test user with scopes \"sample:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/basic_profile with the wrong-scope token",
+       "expected": [
+        "403 missing_scope"
+       ]
+      }
+     ],
+     "code": "USR-15",
+     "id": "IT-202612-0315"
+    },
+    {
+     "title": "Verify if a Regular User not linked to HR-Labor cannot read it",
+     "flow": "Sad",
+     "precondition": "User has no link row for hr-labor",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"hr-labor:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/basic_profile",
+       "expected": [
+        "403 not linked; no data and no other user's link info"
+       ]
+      }
+     ],
+     "code": "USR-16",
+     "id": "IT-202612-0316"
+    },
+    {
+     "title": "Verify if a Regular User with toyo_recruitment:read can list and get Toyo Recruitment resources",
+     "flow": "Happy",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). User linked to toyo_recruitment (legacy id = company_id); scope toyo_recruitment:read",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/toyo_recruitment/personnel_requests",
+       "expected": [
+        "200 paged list: items, page, pageSize, total",
+        "Timestamps carry an offset (+00:00 for attendtrack and hr-labor, +08:00 for toyo_recruitment)"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/toyo_recruitment/personnel_requests/{{id}} with an id from the list",
+       "expected": [
+        "200 with the same item"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/toyo_recruitment/applicants",
+       "expected": [
+        "200 paged list; rows with removed=1, deleted_at set or is_test=1 are absent"
+       ]
+      },
+      {
+       "step": "Repeat for every resource of the module (9 / 19 / 26)",
+       "expected": [
+        "Each returns 200 (hr-labor disciplinary resources: see the 403 case)"
+       ]
+      }
+     ],
+     "code": "USR-17",
+     "id": "IT-202612-0317"
+    },
+    {
+     "title": "Verify if paging works on Toyo Recruitment lists",
+     "flow": "Happy",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). ",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/toyo_recruitment/personnel_requests?page=1&pageSize=2",
+       "expected": [
+        "At most 2 items; total, page, pageSize present"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/toyo_recruitment/personnel_requests?page=2&pageSize=2",
+       "expected": [
+        "Next set of items, no overlap with page 1"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/toyo_recruitment/personnel_requests?page=99999&pageSize=2",
+       "expected": [
+        "200 with empty items, not an error"
+       ]
+      }
+     ],
+     "code": "USR-18",
+     "id": "IT-202612-0318"
+    },
+    {
+     "title": "Verify if invalid paging and unknown query parameters are rejected on Toyo Recruitment",
+     "flow": "Sad",
+     "precondition": "Scope toyo_recruitment:read",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/toyo_recruitment/personnel_requests?pageSize=0, then pageSize=100000, then page=-1, then page=abc",
+       "expected": [
+        "Each returns 422 problem+json naming the field"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/toyo_recruitment/personnel_requests?notAParam=1",
+       "expected": [
+        "422 (never silently ignored)"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/toyo_recruitment/personnel_requests?sort=hiddenColumn, then ?filter[id]=1 OR 1=1",
+       "expected": [
+        "422; no SQL error text, no stack trace"
+       ]
+      }
+     ],
+     "code": "USR-19",
+     "id": "IT-202612-0319"
+    },
+    {
+     "title": "Verify if Toyo Recruitment S fields are hidden without toyo_recruitment:sensitive and shown with it",
+     "flow": "Happy",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Synthetic row with S field values",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/toyo_recruitment/applicants/{{id}} (read scope only)",
+       "expected": [
+        "Field phone (class S) is absent from the body"
+       ]
+      },
+      {
+       "step": "Get a token for the test user with scopes \"toyo_recruitment:read toyo_recruitment:sensitive\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET the same item with the sensitive token",
+       "expected": [
+        "Field phone appears with the synthetic value"
+       ]
+      },
+      {
+       "step": "Search the whole body for tin_no, sss_no, mid_no, philhealth_no, token, otp, signature, signature_data, path, ip_address, user_agent",
+       "expected": [
+        "None of these fields or values appear in either response (classes G and X are never exposed)"
+       ]
+      }
+     ],
+     "code": "USR-20",
+     "id": "IT-202612-0320"
+    },
+    {
+     "title": "Verify if G and X fields never appear on any Toyo Recruitment resource, even with sensitive scope",
+     "flow": "Sad",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). ",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"toyo_recruitment:read toyo_recruitment:sensitive\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET every list and one item of every resource in toyo_recruitment with the sensitive token",
+       "expected": [
+        "200 each"
+       ]
+      },
+      {
+       "step": "Search the whole body for tin_no, sss_no, mid_no, philhealth_no, token, otp, signature, signature_data, path, ip_address, user_agent",
+       "expected": [
+        "No match in any response (contract grep is clean)"
+       ]
+      },
+      {
+       "step": "Check the API log and audit rows for the calls",
+       "expected": [
+        "No S, G or X values stored; no tokens or secrets"
+       ]
+      }
+     ],
+     "code": "USR-21",
+     "id": "IT-202612-0321"
+    },
+    {
+     "title": "Verify if excluded Toyo Recruitment tables return 404",
+     "flow": "Sad",
+     "precondition": "Scope toyo_recruitment:read",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/toyo_recruitment/users, /sessions, /password_reset_tokens, /migrations",
+       "expected": [
+        "404 for each (no data, no table-exists hint)"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/toyo_recruitment/personnel_requests/abc, /0, /-1 and /99999999999999999999",
+       "expected": [
+        "404 or 422 (id is a long); never 500"
+       ]
+      }
+     ],
+     "code": "USR-22",
+     "id": "IT-202612-0322"
+    },
+    {
+     "title": "Verify if a Regular User cannot read Toyo Recruitment without the toyo_recruitment:read scope or a token",
+     "flow": "Sad",
+     "precondition": "Token for the same user with another module's scope only",
+     "steps": [
+      {
+       "step": "GET {{baseUrl}}/api/v1/toyo_recruitment/personnel_requests without Authorization",
+       "expected": [
+        "401"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/toyo_recruitment/personnel_requests with an expired token",
+       "expected": [
+        "401"
+       ]
+      },
+      {
+       "step": "Get a token for the test user with scopes \"sample:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/toyo_recruitment/personnel_requests with the wrong-scope token",
+       "expected": [
+        "403 missing_scope"
+       ]
+      }
+     ],
+     "code": "USR-23",
+     "id": "IT-202612-0323"
+    },
+    {
+     "title": "Verify if a Regular User not linked to Toyo Recruitment cannot read it",
+     "flow": "Sad",
+     "precondition": "User has no link row for toyo_recruitment",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/toyo_recruitment/personnel_requests",
+       "expected": [
+        "403 not linked; no data and no other user's link info"
+       ]
+      }
+     ],
+     "code": "USR-24",
+     "id": "IT-202612-0324"
+    },
+    {
+     "title": "Verify if allowed filters work on attendtrack",
+     "flow": "Happy",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). ",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"attendtrack:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/attendance_records?employeeId={{employeeId}}&dateFrom=2026-01-01",
+       "expected": [
+        "200, only that employee's rows"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/schedules?userId={{employeeId}}",
+       "expected": [
+        "200"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/request_form_histories?requestFormId={{formId}}",
+       "expected": [
+        "200"
+       ]
+      }
+     ],
+     "code": "USR-25",
+     "id": "IT-202612-0325"
+    },
+    {
+     "title": "Verify if required filters on attendtrack are enforced and disallowed filters rejected",
+     "flow": "Sad",
+     "precondition": "Scope attendtrack:read",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"attendtrack:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/attendance_records (no userId or employeeId)",
+       "expected": [
+        "422 naming the required filter"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/schedules (no userId or employeeId)",
+       "expected": [
+        "422"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/request_form_histories (no requestFormId)",
+       "expected": [
+        "422"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/employee_profiles?unknownFilter=x",
+       "expected": [
+        "422 unknown parameter"
+       ]
+      }
+     ],
+     "code": "USR-26",
+     "id": "IT-202612-0326"
+    },
+    {
+     "title": "Verify if allowed filters work on hr-labor and toyo_recruitment",
+     "flow": "Happy",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). ",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"hr-labor:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/basic_profile?employeeId={{employeeId}}",
+       "expected": [
+        "200, one matching row"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/basic_profile?lastName=<synthetic prefix>",
+       "expected": [
+        "200, matching rows"
+       ]
+      },
+      {
+       "step": "Get a token for the test user with scopes \"toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/toyo_recruitment/personnel_requests?status=pending_approval",
+       "expected": [
+        "200, only matching rows; is_test=1 rows absent"
+       ]
+      }
+     ],
+     "code": "USR-27",
+     "id": "IT-202612-0327"
+    },
+    {
+     "title": "Verify if hr-labor disciplinary resources return 403 without hr-labor:sensitive",
+     "flow": "Sad",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Scope hr-labor:read only",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"hr-labor:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET each of: case_approvals, disciplinary_report, disciplinary_report_approvals, disciplinary_cases, violation_cases, warning_uploads, case_activities",
+       "expected": [
+        "403 for all seven; body has no rows and no counts"
+       ]
+      },
+      {
+       "step": "Ask the System Admin to look at the audit log",
+       "expected": [
+        "One audit row per denied call, with the caller id and no offense data"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/approvals",
+       "expected": [
+        "Not a data route: the table is served at /case_approvals"
+       ]
+      }
+     ],
+     "code": "USR-28",
+     "id": "IT-202612-0328"
+    },
+    {
+     "title": "Verify if hr-labor disciplinary resources open with hr-labor:sensitive and keep X fields hidden",
+     "flow": "Happy",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). ",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"hr-labor:read hr-labor:sensitive\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/case_approvals",
+       "expected": [
+        "200 paged list"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/disciplinary_cases?employeeId={{employeeId}}",
+       "expected": [
+        "200; filter accepted"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/case_approvals?unknown=1",
+       "expected": [
+        "422"
+       ]
+      },
+      {
+       "step": "Search the whole body for tin_no, sss_no, mid_no, philhealth_no, token, otp, signature, signature_data, path, ip_address, user_agent",
+       "expected": [
+        "file_path, pdf_path, explanation_filepath and signature_data are never present"
+       ]
+      }
+     ],
+     "code": "USR-29",
+     "id": "IT-202612-0329"
+    },
+    {
+     "title": "Verify if a user cannot read another user's data by changing the id or employeeId (IDOR)",
+     "flow": "Sad",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Two linked users A and B with different company_id",
+     "steps": [
+      {
+       "step": "Get a token for user A with scopes \"attendtrack:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/attendance_records?employeeId=<A company_id>",
+       "expected": [
+        "200 own rows"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/attendance_records?employeeId=<B company_id>",
+       "expected": [
+        "B's rows are not returned to A without the right (record the actual result; raise a question if they come back)"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/{{itemOfB}} as user A",
+       "expected": [
+        "404 for another approver's item"
+       ]
+      }
+     ],
+     "code": "USR-30",
+     "id": "IT-202612-0330"
+    },
+    {
+     "title": "Verify if the identity link is made automatically from company_id",
+     "flow": "Happy",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Synthetic legacy user with the same employee number in the module DB; no link yet",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"attendtrack:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "Log in as a new user whose company_id matches a legacy employee number (legacy has leading zeros or another type)",
+       "expected": [
+        "Link made automatically (comparison trims, strips leading zeros, case-insensitive)"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/attendance_records?employeeId={{employeeId}}",
+       "expected": [
+        "200 with the user's rows"
+       ]
+      }
+     ],
+     "code": "USR-31",
+     "id": "IT-202612-0331"
+    },
+    {
+     "title": "Verify if a company_id that does not map is skipped and a duplicate gives mapping_error",
+     "flow": "Sad",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). toyo_recruitment users.company_id duplicated for two synthetic users",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending as a user whose company_id matches nothing",
+       "expected": [
+        "200 empty list; nothing guessed"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/approvals/pending as a user whose company_id matches two legacy users",
+       "expected": [
+        "409 problem+json code mapping_error; no data of either person"
+       ]
+      }
+     ],
+     "code": "USR-32",
+     "id": "IT-202612-0332"
+    },
+    {
+     "title": "Verify if timestamps carry the module zone offset",
+     "flow": "Happy",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Row with a known stored timestamp (attendtrack UTC, toyo Manila)",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"attendtrack:read toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET a request_forms item and a personnel_requests item",
+       "expected": [
+        "attendtrack timestamp ends +00:00; toyo timestamp ends +08:00 and is the same instant as stored"
+       ]
+      }
+     ],
+     "code": "USR-33",
+     "id": "IT-202612-0333"
+    },
+    {
+     "title": "Verify if one unreachable module database returns 503 and the others keep working",
+     "flow": "Sad",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). Stop or block one module DB on the test server",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"attendtrack:read hr-labor:read toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "Block the hr-labor DB, then GET each module list",
+       "expected": [
+        "hr-labor 503 without DB host or driver text; attendtrack and toyo 200"
+       ]
+      },
+      {
+       "step": "Restore the DB and call again",
+       "expected": [
+        "hr-labor 200 again"
+       ]
+      }
+     ],
+     "code": "USR-34",
+     "id": "IT-202612-0334"
+    },
+    {
+     "title": "Verify if XSS and SQL-like input in filters is neutral",
+     "flow": "Sad",
+     "precondition": "Scope hr-labor:read",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"hr-labor:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/basic_profile?lastName=<script>alert(1)</script>",
+       "expected": [
+        "200 empty or 422; the payload is not echoed unescaped"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/basic_profile?lastName=' OR '1'='1",
+       "expected": [
+        "No extra rows; no SQL error text"
+       ]
+      },
+      {
+       "step": "Check response headers",
+       "expected": [
+        "Content-Type application/json or problem+json; X-Content-Type-Options nosniff"
+       ]
+      }
+     ],
+     "code": "USR-35",
+     "id": "IT-202612-0335"
+    },
+    {
+     "title": "Verify if every write method is refused on Wave 1 resources",
+     "flow": "Sad",
+     "precondition": "Scope read and sensitive",
+     "steps": [
+      {
+       "step": "Get a token for the test user with scopes \"attendtrack:read hr-labor:read toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "POST, PUT, PATCH, DELETE on /attendtrack/request_forms, /hr-labor/basic_profile, /toyo_recruitment/personnel_requests",
+       "expected": [
+        "404 or 405 for each"
+       ]
+      },
+      {
+       "step": "Compare row counts or hash in the MySQL test DB before and after",
+       "expected": [
+        "No change"
+       ]
+      }
+     ],
+     "code": "USR-36",
+     "id": "IT-202612-0336"
+    }
+   ]
+  },
+  {
+   "sheet_name": "API Client App Test Case",
+   "id": "IT-202612-0400",
+   "description": "API Client App test cases for APICenter Wave 1: machine read denied, bad tokens, read-only.",
+   "version": 1,
+   "prerequisites": [
+    "API only: use Postman, curl or Playwright request; replace every {{variable}} with the value from the QA lead (not written in this file)",
+    "Cases marked Needs MySQL test DB need a MySQL test DB per module with synthetic legacy rows (no real employee data) and a SELECT-only DB user",
+    "Gateway {{baseUrl}} supplied by the QA lead; Wave 1 modules attendtrack, hr-labor, toyo_recruitment registered",
+    "Wave 1 is read-only: ApprovalWrites OFF and AllowMachineRead OFF"
+   ],
+   "test_data": [
+    {
+     "label": "Base URL",
+     "value": "{{baseUrl}} - from QA lead"
+    },
+    {
+     "label": "Client ID",
+     "value": "{{clientId}} - from QA lead"
+    },
+    {
+     "label": "Client secret",
+     "value": "<Client secret - from QA lead (not written in this file)>"
+    },
+    {
+     "label": "Scope",
+     "value": "attendtrack:read, hr-labor:read, toyo_recruitment:read"
+    }
+   ],
+   "scenario": "Verify if an API client app is held to Wave 1 read-only rules.",
+   "precondition": "Client registered by the Admin.",
+   "cases": [
+    {
+     "title": "Verify if a client-credentials token cannot read Attendtrack (AllowMachineRead off)",
+     "flow": "Sad",
+     "precondition": "Registered client; no Wave 1 scope could be granted",
+     "steps": [
+      {
+       "step": "POST {{baseUrl}}/connect/token grant_type=client_credentials, client_id={{clientId}}, client secret field set to {{clientSecret}}, scope=attendtrack:read",
+       "expected": [
+        "Scope refused (invalid_scope or a token without the scope)"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/employee_profiles with any client token",
+       "expected": [
+        "403 missing_scope; no rows"
+       ]
+      }
+     ],
+     "code": "CLI-01",
+     "id": "IT-202612-0401"
+    },
+    {
+     "title": "Verify if a client-credentials token cannot read HR-Labor (AllowMachineRead off)",
+     "flow": "Sad",
+     "precondition": "Registered client; no Wave 1 scope could be granted",
+     "steps": [
+      {
+       "step": "POST {{baseUrl}}/connect/token grant_type=client_credentials, client_id={{clientId}}, client secret field set to {{clientSecret}}, scope=hr-labor:read",
+       "expected": [
+        "Scope refused (invalid_scope or a token without the scope)"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/basic_profile with any client token",
+       "expected": [
+        "403 missing_scope; no rows"
+       ]
+      }
+     ],
+     "code": "CLI-02",
+     "id": "IT-202612-0402"
+    },
+    {
+     "title": "Verify if a client-credentials token cannot read Toyo Recruitment (AllowMachineRead off)",
+     "flow": "Sad",
+     "precondition": "Registered client; no Wave 1 scope could be granted",
+     "steps": [
+      {
+       "step": "POST {{baseUrl}}/connect/token grant_type=client_credentials, client_id={{clientId}}, client secret field set to {{clientSecret}}, scope=toyo_recruitment:read",
+       "expected": [
+        "Scope refused (invalid_scope or a token without the scope)"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/toyo_recruitment/personnel_requests with any client token",
+       "expected": [
+        "403 missing_scope; no rows"
+       ]
+      }
+     ],
+     "code": "CLI-03",
+     "id": "IT-202612-0403"
+    },
+    {
+     "title": "Verify if an API client without a token or with a bad token is rejected",
+     "flow": "Sad",
+     "precondition": "None",
+     "steps": [
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/employee_profiles without Authorization",
+       "expected": [
+        "401"
+       ]
+      },
+      {
+       "step": "GET with a malformed bearer value and with a token signed by another key",
+       "expected": [
+        "401"
+       ]
+      },
+      {
+       "step": "Check the response",
+       "expected": [
+        "No data, no stack trace"
+       ]
+      }
+     ],
+     "code": "CLI-04",
+     "id": "IT-202612-0404"
+    },
+    {
+     "title": "Verify if a client token cannot call the inbox or admin routes",
+     "flow": "Sad",
+     "precondition": "Client token with its granted scopes",
+     "steps": [
+      {
+       "step": "GET /api/v1/approvals/pending with a client token",
+       "expected": [
+        "403 or empty (a machine has no company_id link)"
+       ]
+      },
+      {
+       "step": "GET /api/v1/admin/systems",
+       "expected": [
+        "403"
+       ]
+      }
+     ],
+     "code": "CLI-05",
+     "id": "IT-202612-0405"
+    },
+    {
+     "title": "Verify if a client-credentials token still works for the test-only Sample module",
+     "flow": "Happy",
+     "precondition": "Test-only Sample module registered",
+     "steps": [
+      {
+       "step": "Get a client-credentials token with sample:read",
+       "expected": [
+        "200"
+       ]
+      },
+      {
+       "step": "GET /api/v1/sample/items",
+       "expected": [
+        "200"
+       ]
+      }
+     ],
+     "code": "CLI-06",
+     "id": "IT-202612-0406"
+    },
+    {
+     "title": "Verify if a user-delegated app token reads Wave 1 data within the user's rights",
+     "flow": "Happy",
+     "precondition": "Needs MySQL test DB (legacy schema, synthetic rows only). App uses a user token",
+     "steps": [
+      {
+       "step": "Get a token for the user via the app with scopes \"attendtrack:read hr-labor:read toyo_recruitment:read\" (password grant, client {{clientId}}, password {{password}})",
+       "expected": [
+        "200 with access_token"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/attendtrack/employee_profiles",
+       "expected": [
+        "200"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/disciplinary_cases",
+       "expected": [
+        "403 without sensitive"
+       ]
+      },
+      {
+       "step": "GET {{baseUrl}}/api/v1/hr-labor/basic_profile",
+       "expected": [
+        "200; S fields absent"
+       ]
+      }
+     ],
+     "code": "CLI-07",
+     "id": "IT-202612-0407"
+    },
+    {
+     "title": "Verify if the app cannot change data through any method",
+     "flow": "Sad",
+     "precondition": "App token",
+     "steps": [
+      {
+       "step": "POST, PUT, DELETE on any Wave 1 resource",
+       "expected": [
+        "404 or 405"
+       ]
+      },
+      {
+       "step": "Compare MySQL row hash",
+       "expected": [
+        "Unchanged"
+       ]
+      }
+     ],
+     "code": "CLI-08",
+     "id": "IT-202612-0408"
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,44 @@
+# Manual, approval-gated. Builds artifacts only: it never copies, installs or migrates anything on a server.
+# The chosen GitHub Environment must have Required reviewers set (Settings > Environments).
+name: release-artifacts
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment (selects the approval gate)
+        type: choice
+        options: [staging, production]
+        required: true
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-latest
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - run: dotnet restore APICenter.slnx
+      - run: dotnet build APICenter.slnx -c Release --no-restore -warnaserror
+      - run: dotnet test APICenter.slnx -c Release --no-build --filter "Category!=Integration"
+      - name: Publish (framework-dependent, win-x64)
+        run: |
+          dotnet publish src/APICenter.Gateway -c Release -r win-x64 --no-self-contained -o out/gateway
+          dotnet publish src/APICenter.Api -c Release -r win-x64 --no-self-contained -o out/api
+      - name: EF migration bundle
+        run: |
+          dotnet tool install --global dotnet-ef --version "10.*"
+          dotnet ef migrations bundle --project src/APICenter.Identity --startup-project src/APICenter.Api --self-contained -r win-x64 -o out/efbundle.exe
+      - name: Package (templates only, no secrets)
+        shell: pwsh
+        run: |
+          Copy-Item deploy/sql out/sql -Recurse
+          Get-ChildItem out -Recurse -Filter appsettings.Production.json | Remove-Item
+          Get-FileHash out/efbundle.exe, out/api/APICenter.Api.dll, out/gateway/APICenter.Gateway.dll -Algorithm SHA256 | Format-Table -AutoSize | Out-String | Set-Content out/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apicenter-${{ inputs.environment }}-${{ github.sha }}
+          path: out
+          retention-days: 30

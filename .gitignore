@@ -1,0 +1,56 @@
+# AI workflow
+.claude/
+CLAUDE.md
+BUSINESS_FLOW.md
+DATABASE_SCHEMA.md
+
+# Secrets and environment
+.env
+.env.*
+!.env.example
+appsettings.Development.json
+appsettings.Production.json
+secrets.json
+*.pem
+*.key
+*.pfx
+auth.json
+
+# C# / .NET
+/bin
+/obj
+*.user
+.vs/
+storage/
+
+# Laravel / PHP
+/vendor
+/node_modules
+/public/hot
+/public/storage
+/storage/*.key
+.phpunit.result.cache
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Frontend
+dist/
+.vite/
+
+# Legacy DB dumps and incoming schema structure
+db-schema/
+*.sql
+
+# APICenter
+logs/
+appsettings.*.local.json
+!tests/APICenter.Tests/Modules/Sample/sample.sql
+!deploy/sql/*.sql
+
+# build output in every project
+bin/
+obj/
+TestResults/

@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <!-- classic VSTest path so dotnet test with a trait filter works on SDK 10 -->
+    <IsTestingPlatformApplication>false</IsTestingPlatformApplication>
+    <NoWarn>$(NoWarn);xUnit1051</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\APICenter.Api\APICenter.Api.csproj" />
+    <ProjectReference Include="..\..\src\APICenter.Identity\APICenter.Identity.csproj" />
+    <ProjectReference Include="..\..\src\APICenter.Modules\APICenter.Modules.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- the gateway's limit rule is compiled into the tests (referencing the Gateway project would clash on Program) -->
+    <Compile Include="..\..\src\APICenter.Gateway\GatewayLimits.cs" Link="Linked\GatewayLimits.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Update="Modules\Sample\sample.sql" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

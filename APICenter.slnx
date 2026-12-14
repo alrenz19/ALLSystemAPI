@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/APICenter.Api/APICenter.Api.csproj" />
+    <Project Path="src/APICenter.Gateway/APICenter.Gateway.csproj" />
+    <Project Path="src/APICenter.Identity/APICenter.Identity.csproj" />
+    <Project Path="src/APICenter.Modules/APICenter.Modules.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/APICenter.Tests/APICenter.Tests.csproj" />
+  </Folder>
+</Solution>

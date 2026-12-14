@@ -1,0 +1,2783 @@
+{
+  "sheets": [
+    {
+      "sheet_name": "System Admin Test Case",
+      "id": "IT-202611-0100",
+      "description": "System Admin test cases for APICenter Wave 0 (API only): login, token lifecycle, password reset, users, systems, links, approver rights, clients, audit, health, rate limiting, security.",
+      "version": 1,
+      "prerequisites": [
+        "API-only system: use Postman, curl or Playwright request. Replace every {{variable}} with the value from the QA lead (not written in this file)",
+        "Test environment with the test-only Sample module registered (system code sample, resource items, approvals) on a non-production database",
+        "Seeded accounts and clients exist per role (created by a human with the --seed-admin and --seed-client commands)",
+        "Gateway base URL {{baseUrl}} and management port {{mgmtPort}} supplied by the QA lead"
+      ],
+      "test_data": [
+        {
+          "label": "Base URL",
+          "value": "{{baseUrl}} - from QA lead"
+        },
+        {
+          "label": "Admin company_id",
+          "value": "{{adminCompanyId}} - from QA lead"
+        },
+        {
+          "label": "Admin Password",
+          "value": "<Password - from QA lead (not written in this file)>"
+        },
+        {
+          "label": "Client ID",
+          "value": "{{clientId}} - first-party client for password grant"
+        }
+      ],
+      "scenario": "Verify if the System Admin can manage identity data and every admin rule is enforced.",
+      "precondition": "Admin account and a first-party client exist; test Sample module registered",
+      "cases": [
+        {
+          "code": "ADM-01",
+          "id": "IT-202611-0101",
+          "title": "Verify if the System Admin can log in with company_id and password",
+          "precondition": "Admin account active, not locked",
+          "flow": "Happy",
+          "steps": [
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=password, client_id={{clientId}}, username={{adminCompanyId}}, password field set to {{adminPassword}}, scope=\"offline_access sample:read sample:write sample:approve apicenter:admin\"",
+              "expected": [
+                "200 with access_token, refresh_token, expires_in for the admin",
+                "Body has no password, email or full name"
+              ]
+            },
+            {
+              "step": "Decode the access token payload (script or offline decoder)",
+              "expected": [
+                "Claims include sub, role, stamp, scopes, client_id",
+                "No company_id, name or email in the token"
+              ]
+            },
+            {
+              "step": "GET {{baseUrl}}/api/v1/admin/health with Header Authorization: Bearer {{adminAccessToken}}",
+              "expected": [
+                "200 with modules list"
+              ]
+            },
+            {
+              "step": "Query /api/v1/admin/audit?action=login (admin token)",
+              "expected": [
+                "A login row exists for this attempt with no password and no email"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-02",
+          "id": "IT-202611-0102",
+          "title": "Verify if a wrong password and an unknown company_id return identical errors",
+          "precondition": "",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=password, client_id={{clientId}}, username={{adminCompanyId}}, password field set to {{wrongPassword}}, scope=\"offline_access sample:read sample:write sample:approve\"",
+              "expected": [
+                "400 invalid_grant"
+              ]
+            },
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=password, client_id={{clientId}}, username={{unknownCompanyId}}, password field set to {{wrongPassword}}, scope=\"offline_access sample:read sample:write sample:approve\"",
+              "expected": [
+                "400 invalid_grant",
+                "Status, body and field names identical to the previous step (no user enumeration)",
+                "Response time similar (dummy hash verify)"
+              ]
+            },
+            {
+              "step": "POST /connect/token with username and password fields missing",
+              "expected": [
+                "400 invalid_request or invalid_grant, no server detail"
+              ]
+            },
+            {
+              "step": "Query the audit log (admin token)",
+              "expected": [
+                "Both failed attempts audited; no password stored; unknown company_id stored only if it matches the configured pattern"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-03",
+          "id": "IT-202611-0103",
+          "title": "Verify if the account locks after 25 consecutive failures (AccountLockoutMaxAttempts default)",
+          "precondition": "Use a dedicated lockout test user (not the admin). Default is 25 failed attempts, and each failure is delayed progressively per IP, so 25 attempts take a long time. Either lower AccountLockoutMaxAttempts (and lockout minutes) in the test config and use that value as N below, or allow the extra time",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "Send 24 wrong-password attempts (or lowered N minus 1), then one correct-password login for the lockout test user",
+              "expected": [
+                "200 tokens issued; the failed counter resets, so the account is not locked before the 25th failure"
+              ]
+            },
+            {
+              "step": "Send N consecutive password-grant requests with a wrong password for the lockout test user (N = 25 by default, or the lowered setting). Note the response time of each attempt",
+              "expected": [
+                "Each returns 400 invalid_grant",
+                "Each failed attempt is delayed more than the previous one (progressive per-IP delay)"
+              ]
+            },
+            {
+              "step": "Send the next request (N+1) with the CORRECT password",
+              "expected": [
+                "400 invalid_grant, same body as wrong password (not 423, no lockout hint)"
+              ]
+            },
+            {
+              "step": "Query the audit log with the admin token",
+              "expected": [
+                "Lockout and the blocked attempt are audited"
+              ]
+            },
+            {
+              "step": "Wait for the configured lockout duration then login with the correct password",
+              "expected": [
+                "200 tokens issued; failed counter reset"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-04",
+          "id": "IT-202611-0104",
+          "title": "Verify if a disabled user cannot log in and existing tokens stop working",
+          "precondition": "Test user with a valid access and refresh token",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "PATCH /api/v1/admin/users/{{userId}} with {isActive:false, version:{{userVersion}}}",
+              "expected": [
+                "200, isActive false"
+              ]
+            },
+            {
+              "step": "Password login as that user",
+              "expected": [
+                "Same generic response as a wrong password, namely 400 invalid_grant with an identical body"
+              ]
+            },
+            {
+              "step": "Call GET /api/v1/sample/items with the old access token",
+              "expected": [
+                "401"
+              ]
+            },
+            {
+              "step": "POST /connect/token grant_type=refresh_token with the old refresh token",
+              "expected": [
+                "400 invalid_grant"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-05",
+          "id": "IT-202611-0105",
+          "title": "Verify if refresh tokens rotate and the old one no longer works",
+          "precondition": "Logged-in user holds refresh token R1",
+          "flow": "Happy",
+          "steps": [
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=refresh_token, client_id={{clientId}}, refresh_token=R1",
+              "expected": [
+                "200 new access_token and new refresh_token R2",
+                "R2 differs from R1"
+              ]
+            },
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=refresh_token, client_id={{clientId}}, refresh_token=R1 (old)",
+              "expected": [
+                "400 invalid_grant: the old token no longer works"
+              ]
+            },
+            {
+              "step": "Call any API endpoint with the newest access token",
+              "expected": [
+                "200"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-06",
+          "id": "IT-202611-0106",
+          "title": "Verify if reusing a rotated refresh token revokes the whole token family",
+          "precondition": "Refresh token R1 already exchanged for R2",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=refresh_token, client_id={{clientId}}, refresh_token=R1 (already used)",
+              "expected": [
+                "400 invalid_grant"
+              ]
+            },
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=refresh_token, client_id={{clientId}}, refresh_token=R2",
+              "expected": [
+                "400 invalid_grant: the new token also stopped working"
+              ]
+            },
+            {
+              "step": "Login again with the password",
+              "expected": [
+                "200 new family works"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-07",
+          "id": "IT-202611-0107",
+          "title": "Verify if expired, revoked, tampered and malformed tokens are rejected",
+          "precondition": "",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "Call GET /api/v1/admin/users with an access token past its expiry",
+              "expected": [
+                "401",
+                "Body is RFC 9457 problem details with type, title, status, code, correlationId; no stack trace, SQL or connection details"
+              ]
+            },
+            {
+              "step": "Call it with a token whose last characters were altered",
+              "expected": [
+                "401"
+              ]
+            },
+            {
+              "step": "Call it with header Authorization: Bearer abc and with no header",
+              "expected": [
+                "401 both"
+              ]
+            },
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=refresh_token, client_id={{clientId}}, refresh_token=garbage",
+              "expected": [
+                "400 invalid_grant"
+              ]
+            },
+            {
+              "step": "POST /connect/revoke with the user's access token, then call GET /api/v1/admin/users with it",
+              "expected": [
+                "Revoke 200; the revoked access token is refused with 401 on the next call"
+              ]
+            },
+            {
+              "step": "Log in, then POST /connect/revoke with the refresh token. Call a protected endpoint with the access token from the same login",
+              "expected": [
+                "Revoke 200",
+                "The access token from the same login now returns 401",
+                "Using the revoked refresh token at /connect/token returns 400 invalid_grant"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-08",
+          "id": "IT-202611-0108",
+          "title": "Verify if a user can reset the password with a single-use token",
+          "precondition": "Test user with a registered email reachable by the tester",
+          "flow": "Happy",
+          "steps": [
+            {
+              "step": "POST /api/v1/auth/password-reset/request {companyId:{{userCompanyId}}}",
+              "expected": [
+                "202 neutral message"
+              ]
+            },
+            {
+              "step": "Read the reset email (test mailbox)",
+              "expected": [
+                "Email holds a single-use token or link, valid 30 minutes"
+              ]
+            },
+            {
+              "step": "POST /api/v1/auth/password-reset/confirm {token, newPassword set to {{newStrongPassword}}}",
+              "expected": [
+                "204"
+              ]
+            },
+            {
+              "step": "Login with the old password",
+              "expected": [
+                "Same generic response as a wrong password, namely 400 invalid_grant with an identical body"
+              ]
+            },
+            {
+              "step": "Login with the new password",
+              "expected": [
+                "200"
+              ]
+            },
+            {
+              "step": "Use refresh token and access token issued before the reset",
+              "expected": [
+                "Both rejected"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-09",
+          "id": "IT-202611-0109",
+          "title": "Verify if invalid, used, expired and weak reset inputs are rejected",
+          "precondition": "",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST confirm with a random token",
+              "expected": [
+                "400, no detail"
+              ]
+            },
+            {
+              "step": "Reuse an already-used token",
+              "expected": [
+                "400"
+              ]
+            },
+            {
+              "step": "Use a token after its expiry time (lower Auth__ResetTokenMinutes for the test)",
+              "expected": [
+                "400"
+              ]
+            },
+            {
+              "step": "POST confirm with a valid token and a password under 12 characters",
+              "expected": [
+                "422 with errors.newPassword"
+              ]
+            },
+            {
+              "step": "POST request with a company_id that does not exist",
+              "expected": [
+                "202 with the identical body and status as a known company_id",
+                "No email in the test mailbox"
+              ]
+            },
+            {
+              "step": "Request two resets for one user, use the first token",
+              "expected": [
+                "400: a new request voids older tokens"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-10",
+          "id": "IT-202611-0110",
+          "title": "Verify if password reset requests are rate limited",
+          "precondition": "",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST password-reset/request for one companyId 4 times within an hour",
+              "expected": [
+                "The 4th is limited (3 per company_id per hour): 429 or neutral 202 without a new email; confirm the exact response with the QA lead"
+              ]
+            },
+            {
+              "step": "Send requests from one IP above the per-IP limit",
+              "expected": [
+                "429 with Retry-After header and code rate_limited"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-11",
+          "id": "IT-202611-0111",
+          "title": "Verify if the System Admin can create a user",
+          "precondition": "Signed in as admin",
+          "flow": "Happy",
+          "steps": [
+            {
+              "step": "POST /api/v1/admin/users Header Authorization: Bearer {{adminAccessToken}}, body {companyId:{{newCompanyId}}, email:{{newEmail}}, fullName:{{newFullName}}, role:\"User\"}",
+              "expected": [
+                "201 with Location header",
+                "Response has id, companyId, role, version",
+                "Set-password email is queued to the new address"
+              ]
+            },
+            {
+              "step": "GET /api/v1/admin/users/{id}",
+              "expected": [
+                "200; no password hash in body"
+              ]
+            },
+            {
+              "step": "GET /api/v1/admin/users?companyId=..., then ?email={{newEmail}}, then ?role=User&isActive=true",
+              "expected": [
+                "Each filter returns the user; email matches exactly"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-12",
+          "id": "IT-202611-0112",
+          "title": "Verify if duplicate and malformed user data is rejected",
+          "precondition": "User {{newCompanyId}} exists",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST users with the same companyId, different email",
+              "expected": [
+                "409 duplicate"
+              ]
+            },
+            {
+              "step": "POST users with the same companyId in different letter case",
+              "expected": [
+                "409 (case-insensitive)"
+              ]
+            },
+            {
+              "step": "POST users with a new companyId and the same email in different case",
+              "expected": [
+                "409 duplicate"
+              ]
+            },
+            {
+              "step": "POST users with companyId \"!!\" or 33+ chars",
+              "expected": [
+                "422 with errors.companyId"
+              ]
+            },
+            {
+              "step": "POST users with role \"Boss\", empty email, malformed email",
+              "expected": [
+                "422 listing each field; nothing is created"
+              ]
+            },
+            {
+              "step": "POST users with an empty body or invalid JSON",
+              "expected": [
+                "400 or 422, no stack trace"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-13",
+          "id": "IT-202611-0113",
+          "title": "Verify if the System Admin can update a user and optimistic locking is enforced",
+          "precondition": "User with known version V1",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "PATCH users/{id} {fullName:\"{{changedName}}\", version:V1}",
+              "expected": [
+                "200 with new version V2"
+              ]
+            },
+            {
+              "step": "PATCH users/{id} {role:\"Approver\", version:V1} (stale)",
+              "expected": [
+                "409 stale_version; no change"
+              ]
+            },
+            {
+              "step": "PATCH users/{id} without version",
+              "expected": [
+                "422"
+              ]
+            },
+            {
+              "step": "PATCH users/{unknown-guid} and users/not-a-guid",
+              "expected": [
+                "404 and 404 (route not matched)"
+              ]
+            },
+            {
+              "step": "Change the user's role then use their old access token",
+              "expected": [
+                "401 (stamp rotated)"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-14",
+          "id": "IT-202611-0114",
+          "title": "Verify if an admin cannot disable or re-role themselves",
+          "precondition": "Signed in as admin",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "PATCH users/{ownId} {isActive:false, version}",
+              "expected": [
+                "422 errors.isActive: admins cannot disable or re-role themselves"
+              ]
+            },
+            {
+              "step": "PATCH users/{ownId} {role:\"User\", version}",
+              "expected": [
+                "422"
+              ]
+            },
+            {
+              "step": "PATCH users/{ownId} {fullName:\"{{changedName}}\", version}",
+              "expected": [
+                "200: other edits are allowed"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-15",
+          "id": "IT-202611-0115",
+          "title": "Verify if the System Admin can register, list and deactivate a system",
+          "precondition": "Signed in as admin; module sample compiled in",
+          "flow": "Happy",
+          "steps": [
+            {
+              "step": "POST /api/v1/admin/systems {code:\"sample\", name:\"Sample\"}",
+              "expected": [
+                "201; scopes sample:read, sample:write, sample:approve auto-created"
+              ]
+            },
+            {
+              "step": "GET /api/v1/admin/systems and /systems/sample",
+              "expected": [
+                "200 with isActive true and version"
+              ]
+            },
+            {
+              "step": "PATCH systems/sample {name:\"Sample 2\", version}",
+              "expected": [
+                "200"
+              ]
+            },
+            {
+              "step": "PATCH systems/sample {isActive:false, version}, then user GET /api/v1/sample/items",
+              "expected": [
+                "Callers get 404 or 403 immediately"
+              ]
+            },
+            {
+              "step": "PATCH systems/sample {isActive:true, version}",
+              "expected": [
+                "Endpoints work again"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-16",
+          "id": "IT-202611-0116",
+          "title": "Verify if invalid system registration is rejected",
+          "precondition": "System sample exists",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST systems {code:\"sample\", name:\"x\"}",
+              "expected": [
+                "409 duplicate"
+              ]
+            },
+            {
+              "step": "POST systems {code:\"nomodule\", name:\"x\"}",
+              "expected": [
+                "422 unknown module"
+              ]
+            },
+            {
+              "step": "POST systems with empty code or name 200+ chars",
+              "expected": [
+                "422"
+              ]
+            },
+            {
+              "step": "PATCH systems/sample with stale version",
+              "expected": [
+                "409"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-17",
+          "id": "IT-202611-0117",
+          "title": "Verify if the System Admin can link a user to a system and remove the link",
+          "precondition": "User and system exist",
+          "flow": "Happy",
+          "steps": [
+            {
+              "step": "PUT /api/v1/admin/users/{id}/systems/sample {legacyUserId:{{legacyId1}}}",
+              "expected": [
+                "201 on first link, 200 when changed"
+              ]
+            },
+            {
+              "step": "User calls GET /api/v1/sample/items",
+              "expected": [
+                "200 (link active)"
+              ]
+            },
+            {
+              "step": "DELETE /api/v1/admin/users/{id}/systems/sample",
+              "expected": [
+                "204 (link deactivated, not erased)"
+              ]
+            },
+            {
+              "step": "User calls GET /api/v1/sample/items again",
+              "expected": [
+                "403 not_linked"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-18",
+          "id": "IT-202611-0118",
+          "title": "Verify if invalid links are rejected",
+          "precondition": "User A linked with legacyUserId {{legacyId1}}",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "PUT users/{idB}/systems/sample {legacyUserId:{{legacyId1}}}",
+              "expected": [
+                "409 legacyUserId already linked"
+              ]
+            },
+            {
+              "step": "PUT users/{unknown-guid}/systems/sample",
+              "expected": [
+                "404"
+              ]
+            },
+            {
+              "step": "PUT users/{id}/systems/nosystem",
+              "expected": [
+                "404"
+              ]
+            },
+            {
+              "step": "PUT with empty legacyUserId",
+              "expected": [
+                "422"
+              ]
+            },
+            {
+              "step": "DELETE a link that does not exist",
+              "expected": [
+                "404"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-19",
+          "id": "IT-202611-0119",
+          "title": "Verify if the System Admin can grant, list and deactivate approver rights",
+          "precondition": "User with role Approver and a sample link",
+          "flow": "Happy",
+          "steps": [
+            {
+              "step": "POST /api/v1/admin/approver-rights {userId, system:\"sample\", approvalType:\"*\"}",
+              "expected": [
+                "201 with id"
+              ]
+            },
+            {
+              "step": "GET approver-rights",
+              "expected": [
+                "200 lists the right, isActive true"
+              ]
+            },
+            {
+              "step": "Approver opens GET /api/v1/sample/approvals",
+              "expected": [
+                "200 shows items"
+              ]
+            },
+            {
+              "step": "DELETE approver-rights/{id}",
+              "expected": [
+                "204 (deactivated)"
+              ]
+            },
+            {
+              "step": "Approver opens GET /api/v1/sample/approvals again",
+              "expected": [
+                "403"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-20",
+          "id": "IT-202611-0120",
+          "title": "Verify if invalid approver rights are rejected",
+          "precondition": "One right exists",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST the same userId+system+approvalType again",
+              "expected": [
+                "409 duplicate"
+              ]
+            },
+            {
+              "step": "POST with approvalType unknown to the sample adapter",
+              "expected": [
+                "422"
+              ]
+            },
+            {
+              "step": "POST with an unknown system or unknown userId",
+              "expected": [
+                "422 or 404 with field error"
+              ]
+            },
+            {
+              "step": "DELETE approver-rights/999999",
+              "expected": [
+                "404"
+              ]
+            },
+            {
+              "step": "Grant a right to a user without a system link, then that user approves",
+              "expected": [
+                "403 not_linked"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-21",
+          "id": "IT-202611-0121",
+          "title": "Verify if the System Admin can create an API client and the secret is shown once",
+          "precondition": "Signed in as admin",
+          "flow": "Happy",
+          "steps": [
+            {
+              "step": "POST /api/v1/admin/clients {clientId:{{newClientId}}, displayName:\"QA Client\", grantTypes:[\"client_credentials\"], scopes:[\"sample:read\"]}",
+              "expected": [
+                "201",
+                "clientSecret appears in this response only"
+              ]
+            },
+            {
+              "step": "GET /api/v1/admin/clients/{newClientId} and the list",
+              "expected": [
+                "No clientSecret or hash in either response"
+              ]
+            },
+            {
+              "step": "POST clients/{newClientId}/secret",
+              "expected": [
+                "200 with a NEW clientSecret shown once"
+              ]
+            },
+            {
+              "step": "Use the previous secret at /connect/token",
+              "expected": [
+                "401 invalid_client (not 400)"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-22",
+          "id": "IT-202611-0122",
+          "title": "Verify if invalid client registration is rejected",
+          "precondition": "Client exists",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST clients with the same clientId",
+              "expected": [
+                "409 duplicate"
+              ]
+            },
+            {
+              "step": "POST clients with scopes:[\"nosuch:read\"]",
+              "expected": [
+                "422 unknown scope"
+              ]
+            },
+            {
+              "step": "POST clients with empty grantTypes or scopes, empty displayName",
+              "expected": [
+                "422"
+              ]
+            },
+            {
+              "step": "Register a client with scopes:[\"sample:write\"] and grantTypes:[\"client_credentials\"], request a token",
+              "expected": [
+                "Token request for write scope fails invalid_scope (client credentials are read-only)"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-23",
+          "id": "IT-202611-0123",
+          "title": "Verify if a disabled client cannot get tokens",
+          "precondition": "Client with working credentials",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "PATCH /api/v1/admin/clients/{clientId} to disable it",
+              "expected": [
+                "200"
+              ]
+            },
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=client_credentials, client_id={{clientId}}, client_secret={{clientSecret}}, scope=sample:read",
+              "expected": [
+                "401 invalid_client (not 400)"
+              ]
+            },
+            {
+              "step": "Use an access token issued earlier",
+              "expected": [
+                "401 or 403 on the next call"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-24",
+          "id": "IT-202611-0124",
+          "title": "Verify if the System Admin can query the audit log",
+          "precondition": "Some activity has been performed",
+          "flow": "Happy",
+          "steps": [
+            {
+              "step": "GET /api/v1/admin/audit?from=...&to=...&system=sample&action=create&page=1",
+              "expected": [
+                "200 paged envelope",
+                "Rows hold who, client, system, resource, id, action, result, correlationId, IP"
+              ]
+            },
+            {
+              "step": "Filter by userId",
+              "expected": [
+                "Only that user's rows"
+              ]
+            },
+            {
+              "step": "Inspect rows after creating a user and an approval decision",
+              "expected": [
+                "Field names only; no password, email or full name values"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-25",
+          "id": "IT-202611-0125",
+          "title": "Verify if admin endpoints are denied to everyone but a System Admin",
+          "precondition": "Tokens available for Approver, Regular User and a client credentials client",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "Call GET /api/v1/admin/users with no token",
+              "expected": [
+                "401"
+              ]
+            },
+            {
+              "step": "Call it with a Regular User token",
+              "expected": [
+                "403"
+              ]
+            },
+            {
+              "step": "Call it with an Approver token",
+              "expected": [
+                "403"
+              ]
+            },
+            {
+              "step": "Call it with a client-credentials token",
+              "expected": [
+                "403 (user-only)"
+              ]
+            },
+            {
+              "step": "Call it with an admin user token that lacks the apicenter:admin scope",
+              "expected": [
+                "403"
+              ]
+            },
+            {
+              "step": "Repeat for POST systems, POST clients, POST approver-rights, GET audit",
+              "expected": [
+                "403 each; denials audited"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-26",
+          "id": "IT-202611-0126",
+          "title": "Verify if text inputs resist XSS and SQL-like payloads",
+          "precondition": "Signed in as admin",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST users with fullName \"<script>alert(1)</script>\" and displayName/name fields with \"<img src=x onerror=alert(1)>\"",
+              "expected": [
+                "Either 422 or stored as plain text"
+              ]
+            },
+            {
+              "step": "GET the record back",
+              "expected": [
+                "JSON string returned as data (Content-Type application/json), never executed",
+                "X-Content-Type-Options: nosniff present"
+              ]
+            },
+            {
+              "step": "Send filters ?companyId=' OR '1'='1 and ?email=a'; DROP TABLE Users;--",
+              "expected": [
+                "200 with empty list or 422; no SQL error, no extra rows, tables intact"
+              ]
+            },
+            {
+              "step": "POST clients with clientId containing ../ and quotes",
+              "expected": [
+                "422"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-27",
+          "id": "IT-202611-0127",
+          "title": "Verify if the API is rate limited and errors carry a correlation id",
+          "precondition": "Rate limit values known from config",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "Send requests above the configured per-client limit within the window",
+              "expected": [
+                "429 with Retry-After and code rate_limited"
+              ]
+            },
+            {
+              "step": "After the window passes call again",
+              "expected": [
+                "200"
+              ]
+            },
+            {
+              "step": "Send 6+ login failures from one IP in sequence",
+              "expected": [
+                "The attempts are slowed by a progressive per-IP delay (about 8 s per attempt after a few failures) and still refused with invalid_grant"
+              ]
+            },
+            {
+              "step": "Send the login failures from one IP as parallel requests (faster than 10/min)",
+              "expected": [
+                "429 rate_limited with Retry-After appears only when requests arrive faster than the limit; sequential failures normally do not reach the gateway 10/min limit"
+              ]
+            },
+            {
+              "step": "Inspect any error response",
+              "expected": [
+                "Body is RFC 9457 problem details with type, title, status, code, correlationId; no stack trace, SQL or connection details"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-28",
+          "id": "IT-202611-0128",
+          "title": "Verify if the health endpoints are served on the management port only",
+          "precondition": "{{mgmtPort}} reachable from the test machine",
+          "flow": "Happy",
+          "steps": [
+            {
+              "step": "GET http://{{host}}:{{mgmtPort}}/health/live",
+              "expected": [
+                "200 Healthy"
+              ]
+            },
+            {
+              "step": "GET http://{{host}}:{{mgmtPort}}/health/ready",
+              "expected": [
+                "200 Healthy when the identity DB is up"
+              ]
+            },
+            {
+              "step": "GET {{baseUrl}}/health/live on the public port",
+              "expected": [
+                "404 or 401: not exposed"
+              ]
+            },
+            {
+              "step": "GET /api/v1/admin/health with admin token",
+              "expected": [
+                "200 {modules:[{code,status,breaker}]} for sample"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-29",
+          "id": "IT-202611-0129",
+          "title": "Verify if no upload or download endpoint exists and no cookie is set",
+          "precondition": "",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST multipart/form-data with a file named shell.php (Content-Type image/png) to /api/v1/admin/users, /api/v1/sample/items and /connect/token",
+              "expected": [
+                "404, 405, 415 or 400 for all; nothing stored or executed"
+              ]
+            },
+            {
+              "step": "Inspect response headers of a login and an API call",
+              "expected": [
+                "No Set-Cookie header",
+                "No server version leak, no stack trace"
+              ]
+            },
+            {
+              "step": "GET /swagger, /openapi/v1.json, /.env, /appsettings.json in a production-like environment",
+              "expected": [
+                "404 (OpenAPI only in Development/Staging)"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "ADM-30",
+          "id": "IT-202611-0130",
+          "title": "Verify if the audit log keeps a record of every admin action and is append-only",
+          "precondition": "Admin completed the user, system, client and rights cases",
+          "flow": "Happy",
+          "steps": [
+            {
+              "step": "GET /api/v1/admin/audit?action=create and ?action=update",
+              "expected": [
+                "Rows exist for user, system, client, link, right changes with correlationId"
+              ]
+            },
+            {
+              "step": "Try PATCH or DELETE on /api/v1/admin/audit/{id}",
+              "expected": [
+                "404 or 405: append-only"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "sheet_name": "Approver Test Case",
+      "id": "IT-202611-0200",
+      "description": "Approver test cases for APICenter Wave 0 (API only): login, pending inbox, approve, reject, conflicts, authorization.",
+      "version": 1,
+      "prerequisites": [
+        "API-only system: use Postman, curl or Playwright request. Replace every {{variable}} with the value from the QA lead (not written in this file)",
+        "Test environment with the test-only Sample module registered (system code sample, resource items, approvals) on a non-production database",
+        "Seeded accounts and clients exist per role (created by a human with the --seed-admin and --seed-client commands)",
+        "Gateway base URL {{baseUrl}} and management port {{mgmtPort}} supplied by the QA lead"
+      ],
+      "test_data": [
+        {
+          "label": "Approver company_id",
+          "value": "{{approverCompanyId}} - from QA lead"
+        },
+        {
+          "label": "Approver Password",
+          "value": "<Password - from QA lead (not written in this file)>"
+        },
+        {
+          "label": "Item ids",
+          "value": "{{itemId}}, {{itemId2}} - pending sample requests seeded by QA lead"
+        },
+        {
+          "label": "Client ID",
+          "value": "{{clientId}} - first-party client for password grant"
+        }
+      ],
+      "scenario": "Verify if an Approver can only decide items covered by an active ApproverRights row.",
+      "precondition": "Approver has a sample link; pending sample_requests exist",
+      "cases": [
+        {
+          "code": "APR-01",
+          "id": "IT-202611-0201",
+          "title": "Verify if the Approver can log in",
+          "precondition": "Approver user active with sample link",
+          "flow": "Happy",
+          "steps": [
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=password, client_id={{clientId}}, username={{approverCompanyId}}, password field set to {{approverPassword}}, scope=\"offline_access sample:read sample:write sample:approve\"",
+              "expected": [
+                "200 with access_token, refresh_token, expires_in for the approver",
+                "Body has no password, email or full name"
+              ]
+            },
+            {
+              "step": "GET /api/v1/sample/approvals with the token",
+              "expected": [
+                "200 envelope {items,page,pageSize,total}"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "APR-02",
+          "id": "IT-202611-0202",
+          "title": "Verify if the Approver sees only pending items covered by the rights",
+          "precondition": "Approver has a right for sample type {{typeA}} only; pending items of {{typeA}} and {{typeB}} exist",
+          "flow": "Happy",
+          "steps": [
+            {
+              "step": "GET {{baseUrl}}/api/v1/sample/approvals Header Authorization: Bearer {{approverAccessToken}}",
+              "expected": [
+                "200",
+                "Only items of {{typeA}} are listed",
+                "Each item has system, id, type, title, requesterLegacyId, submittedAt, status, version, self"
+              ]
+            },
+            {
+              "step": "GET /api/v1/sample/approvals?type={{typeA}}&page=1&pageSize=10",
+              "expected": [
+                "200 filtered, paged"
+              ]
+            },
+            {
+              "step": "GET /api/v1/sample/approvals/{id} of a {{typeA}} item",
+              "expected": [
+                "200 ApprovalItem"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "APR-03",
+          "id": "IT-202611-0203",
+          "title": "Verify if the aggregated inbox shows the caller's pending items",
+          "precondition": "Rights granted on one or more systems",
+          "flow": "Happy",
+          "steps": [
+            {
+              "step": "GET /api/v1/approvals/pending?pageSize=20",
+              "expected": [
+                "200 {items, unavailable:[]}",
+                "Newest first, at most pageSize per system",
+                "Only items the caller may approve"
+              ]
+            },
+            {
+              "step": "GET /api/v1/approvals/pending?type={{typeA}}",
+              "expected": [
+                "Only that type"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "APR-04",
+          "id": "IT-202611-0204",
+          "title": "Verify if the Approver can approve a pending item",
+          "precondition": "Pending item {{itemId}} of an allowed type, not requested by the approver, version V1",
+          "flow": "Happy",
+          "steps": [
+            {
+              "step": "POST /api/v1/sample/approvals/{{itemId}}/approve {version:V1, comment:\"{{comment}}\"}",
+              "expected": [
+                "200 item with status approved and a new version"
+              ]
+            },
+            {
+              "step": "GET the item again",
+              "expected": [
+                "Status approved; decided by the approver's legacy id"
+              ]
+            },
+            {
+              "step": "Query audit (admin)",
+              "expected": [
+                "Row with approver, item, decision; no PII"
+              ]
+            },
+            {
+              "step": "Check the requester email in the test mailbox",
+              "expected": [
+                "Requester notified by email"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "APR-05",
+          "id": "IT-202611-0205",
+          "title": "Verify if the Approver can reject with a reason",
+          "precondition": "Another pending item {{itemId2}}",
+          "flow": "Happy",
+          "steps": [
+            {
+              "step": "POST .../approvals/{{itemId2}}/reject {version:V1, reason:\"{{reason}}\"}",
+              "expected": [
+                "200 status rejected"
+              ]
+            },
+            {
+              "step": "Query audit (admin)",
+              "expected": [
+                "Decision and reason recorded"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "APR-06",
+          "id": "IT-202611-0206",
+          "title": "Verify if a reject without a valid reason is refused",
+          "precondition": "Pending item with version V1",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST reject {version:V1} (no reason)",
+              "expected": [
+                "422 errors.reason"
+              ]
+            },
+            {
+              "step": "POST reject {version:V1, reason:\"\"} and reason of spaces",
+              "expected": [
+                "422"
+              ]
+            },
+            {
+              "step": "POST reject with a 501 character reason",
+              "expected": [
+                "422"
+              ]
+            },
+            {
+              "step": "GET the item",
+              "expected": [
+                "Still pending, version unchanged"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "APR-07",
+          "id": "IT-202611-0207",
+          "title": "Verify if approve without a version or with a stale version is refused",
+          "precondition": "Pending item",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST approve {}",
+              "expected": [
+                "422 errors.version"
+              ]
+            },
+            {
+              "step": "POST approve {version:\"stale\"} (or after the legacy app changed the row)",
+              "expected": [
+                "409 stale_version with the current status in detail"
+              ]
+            },
+            {
+              "step": "GET the item",
+              "expected": [
+                "Unchanged"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "APR-08",
+          "id": "IT-202611-0208",
+          "title": "Verify if approving an already decided item returns 409",
+          "precondition": "Item already approved",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST approve again {version:current}",
+              "expected": [
+                "409 already_decided; detail names the current status"
+              ]
+            },
+            {
+              "step": "POST reject on the same item",
+              "expected": [
+                "409 already_decided"
+              ]
+            },
+            {
+              "step": "GET the item",
+              "expected": [
+                "First decision stands"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "APR-09",
+          "id": "IT-202611-0209",
+          "title": "Verify if two simultaneous decisions on one item allow exactly one",
+          "precondition": "Two approvers (or one approver, two sessions) with rights; one pending item",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "Fire POST approve and POST reject (reason set) at the same moment (Postman runner or Promise.all)",
+              "expected": [
+                "Exactly one 200"
+              ]
+            },
+            {
+              "step": "Inspect the other response",
+              "expected": [
+                "409 already_decided or stale_version with the current status"
+              ]
+            },
+            {
+              "step": "GET the item and the audit log",
+              "expected": [
+                "Status equals the winning decision; one decision audited"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "APR-10",
+          "id": "IT-202611-0210",
+          "title": "Verify if an approver without rights cannot decide",
+          "precondition": "Approver B has no ApproverRights for the item type",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST approve on a pending item",
+              "expected": [
+                "403 forbidden"
+              ]
+            },
+            {
+              "step": "GET the item as an admin",
+              "expected": [
+                "Still pending"
+              ]
+            },
+            {
+              "step": "Query audit (admin)",
+              "expected": [
+                "The denied attempt is audited"
+              ]
+            },
+            {
+              "step": "GET /api/v1/sample/approvals as approver B",
+              "expected": [
+                "Empty list or 403"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "APR-11",
+          "id": "IT-202611-0211",
+          "title": "Verify if rights are specific to type and active state",
+          "precondition": "Right for typeA only; second right deactivated",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "Approve an item of typeB",
+              "expected": [
+                "403"
+              ]
+            },
+            {
+              "step": "Admin deactivates the right, approver tries to approve a typeA item",
+              "expected": [
+                "403"
+              ]
+            },
+            {
+              "step": "Inbox after deactivation",
+              "expected": [
+                "No items for that type"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "APR-12",
+          "id": "IT-202611-0212",
+          "title": "Verify if self-approval is blocked",
+          "precondition": "Approver's own legacy id equals the requester of item {{ownItemId}}",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST approve on {{ownItemId}}",
+              "expected": [
+                "403 forbidden"
+              ]
+            },
+            {
+              "step": "POST reject on {{ownItemId}} with reason",
+              "expected": [
+                "403"
+              ]
+            },
+            {
+              "step": "GET the item",
+              "expected": [
+                "Still pending"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "APR-13",
+          "id": "IT-202611-0213",
+          "title": "Verify if an approver without a system link is blocked",
+          "precondition": "Approver has a right but the link was removed",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "GET /api/v1/sample/approvals",
+              "expected": [
+                "403 not_linked"
+              ]
+            },
+            {
+              "step": "POST approve",
+              "expected": [
+                "403"
+              ]
+            },
+            {
+              "step": "GET /api/v1/approvals/pending",
+              "expected": [
+                "200 without sample items"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "APR-14",
+          "id": "IT-202611-0214",
+          "title": "Verify if an approver cannot reach admin functions or decide without the approve scope",
+          "precondition": "",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "GET /api/v1/admin/users with the approver token",
+              "expected": [
+                "403"
+              ]
+            },
+            {
+              "step": "POST /api/v1/admin/approver-rights granting self a right",
+              "expected": [
+                "403"
+              ]
+            },
+            {
+              "step": "Login requesting scope sample:read only, then POST approve",
+              "expected": [
+                "403 missing_scope"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "APR-15",
+          "id": "IT-202611-0215",
+          "title": "Verify if unknown systems and items are handled",
+          "precondition": "",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "GET /api/v1/nosystem/approvals",
+              "expected": [
+                "404"
+              ]
+            },
+            {
+              "step": "GET /api/v1/sample/approvals/999999",
+              "expected": [
+                "404 not_found"
+              ]
+            },
+            {
+              "step": "POST approve on 999999",
+              "expected": [
+                "404"
+              ]
+            },
+            {
+              "step": "GET /api/v1/sample/approvals/abc",
+              "expected": [
+                "404 or 400, no server detail"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "APR-16",
+          "id": "IT-202611-0216",
+          "title": "Verify if inbox paging limits are enforced",
+          "precondition": "",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "GET approvals?pageSize=100000",
+              "expected": [
+                "422 (above max page size)"
+              ]
+            },
+            {
+              "step": "GET approvals?page=0 and ?page=-1 and ?pageSize=0",
+              "expected": [
+                "422 each"
+              ]
+            },
+            {
+              "step": "GET approvals/pending?pageSize=abc",
+              "expected": [
+                "422"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "APR-17",
+          "id": "IT-202611-0217",
+          "title": "Verify if a module outage is reported in the aggregated inbox",
+          "precondition": "Sample module database stopped by the test engineer",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "GET /api/v1/approvals/pending",
+              "expected": [
+                "200 with unavailable containing sample",
+                "Other systems' items still listed"
+              ]
+            },
+            {
+              "step": "GET /api/v1/sample/approvals",
+              "expected": [
+                "503 module_unavailable with Retry-After and correlationId; no connection details"
+              ]
+            },
+            {
+              "step": "POST approve during the outage",
+              "expected": [
+                "503; no partial write"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "APR-18",
+          "id": "IT-202611-0218",
+          "title": "Verify if approval inputs resist XSS and SQL-like payloads",
+          "precondition": "Pending item",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST reject reason \"<script>alert(1)</script>\"",
+              "expected": [
+                "200 stored as text or 422",
+                "Returned as JSON data, never executed"
+              ]
+            },
+            {
+              "step": "POST approve comment \"'; DROP TABLE sample_requests;--\"",
+              "expected": [
+                "No SQL error; the table is intact"
+              ]
+            },
+            {
+              "step": "GET approvals?type=' OR 1=1--",
+              "expected": [
+                "Empty list or 422"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "APR-19",
+          "id": "IT-202611-0219",
+          "title": "Verify if tokens of a disabled approver stop working",
+          "precondition": "Approver holds valid tokens",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "Admin disables the approver",
+              "expected": [
+                "200"
+              ]
+            },
+            {
+              "step": "Approver GETs the inbox with the old token",
+              "expected": [
+                "401"
+              ]
+            },
+            {
+              "step": "Refresh with the old refresh token",
+              "expected": [
+                "400 invalid_grant"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "sheet_name": "Regular User Test Case",
+      "id": "IT-202611-0300",
+      "description": "Regular User test cases for APICenter Wave 0 (API only): login, module CRUD with paging, filter, sort, conflicts, outage handling, scope and security checks using the test Sample module.",
+      "version": 1,
+      "prerequisites": [
+        "API-only system: use Postman, curl or Playwright request. Replace every {{variable}} with the value from the QA lead (not written in this file)",
+        "Test environment with the test-only Sample module registered (system code sample, resource items, approvals) on a non-production database",
+        "Seeded accounts and clients exist per role (created by a human with the --seed-admin and --seed-client commands)",
+        "Gateway base URL {{baseUrl}} and management port {{mgmtPort}} supplied by the QA lead"
+      ],
+      "test_data": [
+        {
+          "label": "User company_id",
+          "value": "{{userCompanyId}} - from QA lead"
+        },
+        {
+          "label": "User Password",
+          "value": "<Password - from QA lead (not written in this file)>"
+        },
+        {
+          "label": "Client ID",
+          "value": "{{clientId}} - first-party client for password grant"
+        },
+        {
+          "label": "Item ids",
+          "value": "{{itemId}} - seeded Sample items"
+        }
+      ],
+      "scenario": "Verify if a Regular User can use only the data allowed by client scope and own link.",
+      "precondition": "User is linked to system sample; the client has sample:read and sample:write",
+      "cases": [
+        {
+          "code": "USR-01",
+          "id": "IT-202611-0301",
+          "title": "Verify if a Regular User can log in",
+          "precondition": "User active, linked to sample",
+          "flow": "Happy",
+          "steps": [
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=password, client_id={{clientId}}, username={{userCompanyId}}, password field set to {{userPassword}}, scope=\"offline_access sample:read sample:write sample:approve\"",
+              "expected": [
+                "200 with access_token, refresh_token, expires_in for the user",
+                "Body has no password, email or full name"
+              ]
+            },
+            {
+              "step": "GET /api/v1/sample/items",
+              "expected": [
+                "200"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "USR-02",
+          "id": "IT-202611-0302",
+          "title": "Verify if invalid login requests are rejected",
+          "precondition": "",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=password, client_id={{clientId}}, username={{userCompanyId}}, password field set to {{wrongPassword}}, scope=\"offline_access sample:read sample:write sample:approve\"",
+              "expected": [
+                "400 invalid_grant"
+              ]
+            },
+            {
+              "step": "POST /connect/token grant_type=password with client_id=nosuchclient and valid username and password",
+              "expected": [
+                "401 invalid_client, error_description \"The client credentials are invalid.\", no error_uri (identical to wrong secret and disabled client)"
+              ]
+            },
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=password, client_id={{clientId}}, username={{userCompanyId}}, password field set to {{userPassword}}, scope=\"admin:everything\"",
+              "expected": [
+                "400 invalid_scope"
+              ]
+            },
+            {
+              "step": "POST /connect/token with grant_type=unknown",
+              "expected": [
+                "400 unsupported_grant_type"
+              ]
+            },
+            {
+              "step": "POST /connect/token as JSON body instead of form",
+              "expected": [
+                "400 or 415"
+              ]
+            },
+            {
+              "step": "Login with company_id in different letter case",
+              "expected": [
+                "200 (case-insensitive)"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "USR-03",
+          "id": "IT-202611-0303",
+          "title": "Verify if a new user can set a first password through the reset email",
+          "precondition": "Admin created the user (ADM create user case)",
+          "flow": "Happy",
+          "steps": [
+            {
+              "step": "Read the set-password email, POST password-reset/confirm {token, newPassword}",
+              "expected": [
+                "204"
+              ]
+            },
+            {
+              "step": "Login with the new password",
+              "expected": [
+                "200"
+              ]
+            },
+            {
+              "step": "Login before any password was set (other new user)",
+              "expected": [
+                "Same generic response as a wrong password, namely 400 invalid_grant with an identical body"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "USR-04",
+          "id": "IT-202611-0304",
+          "title": "Verify if the Regular User can list items with paging",
+          "precondition": "At least 30 sample items, user linked",
+          "flow": "Happy",
+          "steps": [
+            {
+              "step": "GET {{baseUrl}}/api/v1/sample/items?page=1&pageSize=10 Header Authorization: Bearer {{userAccessToken}}",
+              "expected": [
+                "200 {items,page:1,pageSize:10,total}; 10 items",
+                "Each item has id, name, remainingQuantity, version"
+              ]
+            },
+            {
+              "step": "GET ?page=2&pageSize=10",
+              "expected": [
+                "Different items; total unchanged"
+              ]
+            },
+            {
+              "step": "GET ?page=9999",
+              "expected": [
+                "200 with empty items"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "USR-05",
+          "id": "IT-202611-0305",
+          "title": "Verify if the Regular User can filter and sort items",
+          "precondition": "Items with several names",
+          "flow": "Happy",
+          "steps": [
+            {
+              "step": "GET items?name={{nameFragment}}",
+              "expected": [
+                "Only items whose name contains the fragment"
+              ]
+            },
+            {
+              "step": "GET items?sort=name and ?sort=-name",
+              "expected": [
+                "Ascending then descending by name"
+              ]
+            },
+            {
+              "step": "GET items?sort=-remainingQuantity,name",
+              "expected": [
+                "Multi-field sort works"
+              ]
+            },
+            {
+              "step": "GET items?name=zzzz-nomatch",
+              "expected": [
+                "200 items [] total 0"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "USR-06",
+          "id": "IT-202611-0306",
+          "title": "Verify if the Regular User can get, create, update and delete an item",
+          "precondition": "User has sample:write scope on the client",
+          "flow": "Happy",
+          "steps": [
+            {
+              "step": "POST items {name:\"{{itemName}}\", quantity:5}",
+              "expected": [
+                "201 with Location /api/v1/sample/items/{id}",
+                "version present"
+              ]
+            },
+            {
+              "step": "GET items/{id}",
+              "expected": [
+                "200 same data"
+              ]
+            },
+            {
+              "step": "PATCH items/{id} {name:\"{{itemName2}}\", version:V1}",
+              "expected": [
+                "200 new version V2"
+              ]
+            },
+            {
+              "step": "DELETE items/{id}?version=V2",
+              "expected": [
+                "204"
+              ]
+            },
+            {
+              "step": "GET items/{id}, then list items",
+              "expected": [
+                "404; the item is excluded from the list (soft delete)"
+              ]
+            },
+            {
+              "step": "Query audit (admin)",
+              "expected": [
+                "create, update, delete rows exist, with field names only"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "USR-07",
+          "id": "IT-202611-0307",
+          "title": "Verify if the Regular User can consume a limited quantity",
+          "precondition": "Item with remainingQuantity 5",
+          "flow": "Happy",
+          "steps": [
+            {
+              "step": "POST items/{id}/consume {quantity:2}",
+              "expected": [
+                "200 remainingQuantity 3"
+              ]
+            },
+            {
+              "step": "POST items/{id}/consume {quantity:3}",
+              "expected": [
+                "200 remainingQuantity 0"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "USR-08",
+          "id": "IT-202611-0308",
+          "title": "Verify if consuming more than the remaining quantity is refused",
+          "precondition": "Item with remainingQuantity 1",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST items/{id}/consume {quantity:2}",
+              "expected": [
+                "409 insufficient_quantity; quantity unchanged"
+              ]
+            },
+            {
+              "step": "POST consume {quantity:0}, {quantity:-1}, {}",
+              "expected": [
+                "422 each"
+              ]
+            },
+            {
+              "step": "POST consume {quantity:\"abc\"}",
+              "expected": [
+                "400 or 422"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "USR-09",
+          "id": "IT-202611-0309",
+          "title": "Verify if concurrent consumption never goes below zero",
+          "precondition": "Item with remainingQuantity 5",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "Fire 10 parallel POST items/{id}/consume {quantity:1}",
+              "expected": [
+                "Exactly 5 return 200; the other 5 return 409 insufficient_quantity"
+              ]
+            },
+            {
+              "step": "GET items/{id}",
+              "expected": [
+                "remainingQuantity is 0, never negative"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "USR-10",
+          "id": "IT-202611-0310",
+          "title": "Verify if invalid create and update input is rejected with field errors",
+          "precondition": "",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST items {name:\"\", quantity:5}",
+              "expected": [
+                "422 errors.name"
+              ]
+            },
+            {
+              "step": "POST items with a 101 character name",
+              "expected": [
+                "422"
+              ]
+            },
+            {
+              "step": "POST items {name:\"x\", quantity:-1} and {name:\"x\"}",
+              "expected": [
+                "422 errors.quantity"
+              ]
+            },
+            {
+              "step": "POST items with malformed JSON and with an empty body",
+              "expected": [
+                "400 or 422, no stack trace"
+              ]
+            },
+            {
+              "step": "List items",
+              "expected": [
+                "No new rows were created"
+              ]
+            },
+            {
+              "step": "PATCH items/{id} {name:\"\", version:V}",
+              "expected": [
+                "422"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "USR-11",
+          "id": "IT-202611-0311",
+          "title": "Verify if a stale update or delete returns 409",
+          "precondition": "Item read by two clients with version V1",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "Client A PATCH name with V1",
+              "expected": [
+                "200 V2"
+              ]
+            },
+            {
+              "step": "Client B PATCH name with V1",
+              "expected": [
+                "409 stale_version; data unchanged"
+              ]
+            },
+            {
+              "step": "DELETE items/{id}?version=V1",
+              "expected": [
+                "409"
+              ]
+            },
+            {
+              "step": "DELETE items/{id} without version",
+              "expected": [
+                "422 or 409"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "USR-12",
+          "id": "IT-202611-0312",
+          "title": "Verify if paging limits and unknown sort fields are rejected",
+          "precondition": "",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "GET items?pageSize=100000",
+              "expected": [
+                "422 (above max page size)"
+              ]
+            },
+            {
+              "step": "GET items?page=0, ?page=-1, ?pageSize=0, ?page=abc",
+              "expected": [
+                "422 each"
+              ]
+            },
+            {
+              "step": "GET items?sort=password and ?sort=name;drop",
+              "expected": [
+                "422 or ignored; never an SQL error"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "USR-13",
+          "id": "IT-202611-0313",
+          "title": "Verify if unauthenticated and invalid tokens are refused on data routes",
+          "precondition": "",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "GET /api/v1/sample/items without token",
+              "expected": [
+                "401 problem details"
+              ]
+            },
+            {
+              "step": "GET with an expired token",
+              "expected": [
+                "401"
+              ]
+            },
+            {
+              "step": "GET with a tampered token payload",
+              "expected": [
+                "401"
+              ]
+            },
+            {
+              "step": "GET /api/v1/unknown/path anonymously",
+              "expected": [
+                "401 (fallback policy)"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "USR-14",
+          "id": "IT-202611-0314",
+          "title": "Verify if scope enforcement is client scope AND user rights",
+          "precondition": "Client A has sample:read only; user is linked",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "Login via client A, POST /api/v1/sample/items",
+              "expected": [
+                "403 missing_scope"
+              ]
+            },
+            {
+              "step": "GET items via client A",
+              "expected": [
+                "200"
+              ]
+            },
+            {
+              "step": "Login via a client with sample:write as a user without a sample link, GET items",
+              "expected": [
+                "403 not_linked"
+              ]
+            },
+            {
+              "step": "Check the audit log (admin)",
+              "expected": [
+                "The 403 denials are audited"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "USR-15",
+          "id": "IT-202611-0315",
+          "title": "Verify if unknown system, resource and id return 404",
+          "precondition": "",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "GET /api/v1/nosystem/items",
+              "expected": [
+                "404"
+              ]
+            },
+            {
+              "step": "GET /api/v1/sample/nothing",
+              "expected": [
+                "404"
+              ]
+            },
+            {
+              "step": "GET /api/v1/sample/items/999999",
+              "expected": [
+                "404 not_found"
+              ]
+            },
+            {
+              "step": "GET /api/v1/sample/items/abc",
+              "expected": [
+                "404 or 400 without server detail"
+              ]
+            },
+            {
+              "step": "GET items/{id} of a soft-deleted item",
+              "expected": [
+                "404"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "USR-16",
+          "id": "IT-202611-0316",
+          "title": "Verify if a deactivated system blocks its endpoints at once",
+          "precondition": "Admin deactivates sample",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "User GET /api/v1/sample/items",
+              "expected": [
+                "404 or 403 immediately"
+              ]
+            },
+            {
+              "step": "Call another module or /api/v1/approvals/pending",
+              "expected": [
+                "Not affected (200)"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "USR-17",
+          "id": "IT-202611-0317",
+          "title": "Verify if a legacy database outage returns 503 and isolates the module",
+          "precondition": "Sample DB stopped by the test engineer; identity DB and another module still up",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "GET /api/v1/sample/items",
+              "expected": [
+                "503 module_unavailable with Retry-After",
+                "Body has correlationId and no host, user or SQL text"
+              ]
+            },
+            {
+              "step": "Repeat several times",
+              "expected": [
+                "Circuit breaker opens; responses become fast 503"
+              ]
+            },
+            {
+              "step": "Login and call another module",
+              "expected": [
+                "200: identity and other modules keep working"
+              ]
+            },
+            {
+              "step": "Restore the DB and retry after the break period",
+              "expected": [
+                "200 again"
+              ]
+            },
+            {
+              "step": "Admin GET /api/v1/admin/health",
+              "expected": [
+                "sample shown down while the outage lasts"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "USR-18",
+          "id": "IT-202611-0318",
+          "title": "Verify if a Regular User cannot reach admin or approval functions",
+          "precondition": "",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "GET /api/v1/admin/users, POST /api/v1/admin/clients",
+              "expected": [
+                "403"
+              ]
+            },
+            {
+              "step": "POST /api/v1/sample/approvals/{id}/approve",
+              "expected": [
+                "403"
+              ]
+            },
+            {
+              "step": "GET /api/v1/approvals/pending",
+              "expected": [
+                "200 with no items (no rights)"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "USR-19",
+          "id": "IT-202611-0319",
+          "title": "Verify if a user cannot touch other people's records beyond the link rules",
+          "precondition": "User A and B linked to different legacy ids",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "As user A request an id that belongs to B's legacy record (use a module with per-record rules, or confirm with QA lead how Sample shares items)",
+              "expected": [
+                "Result follows the module's own-record rule: 404 or 403 for other people's rows"
+              ]
+            },
+            {
+              "step": "Replace the id in PATCH and DELETE routes with B's id",
+              "expected": [
+                "Same refusal; nothing changed"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "USR-20",
+          "id": "IT-202611-0320",
+          "title": "Verify if text inputs resist XSS and SQL-like payloads",
+          "precondition": "",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST items {name:\"<script>alert(1)</script>\", quantity:1}",
+              "expected": [
+                "201 stored as plain text or 422"
+              ]
+            },
+            {
+              "step": "GET the item and the list",
+              "expected": [
+                "JSON data, Content-Type application/json; X-Content-Type-Options nosniff"
+              ]
+            },
+            {
+              "step": "GET items?name=' OR '1'='1 and name=%27%3B%20DROP%20TABLE%20sample_items%3B--",
+              "expected": [
+                "200 empty or no match; no SQL error; table intact"
+              ]
+            },
+            {
+              "step": "POST items with name \"Robert'); DROP TABLE sample_items;--\"",
+              "expected": [
+                "201 stored as literal text or 422; table intact"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "USR-21",
+          "id": "IT-202611-0321",
+          "title": "Verify if there is no upload endpoint and no session cookie",
+          "precondition": "",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST multipart file shell.php with Content-Type image/jpeg to /api/v1/sample/items",
+              "expected": [
+                "400, 404, 405 or 415; no file stored or executed"
+              ]
+            },
+            {
+              "step": "Inspect headers on login and data calls",
+              "expected": [
+                "No Set-Cookie; no stack trace; HTTPS enforced in production (HTTP redirects or is refused)"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "USR-22",
+          "id": "IT-202611-0322",
+          "title": "Verify if login and API calls are rate limited",
+          "precondition": "Limits known from config",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "Send repeated /connect/token requests above the auth limit from one IP",
+              "expected": [
+                "Sequential failed logins are delayed (progressive per-IP delay) and still refused; 429 rate_limited with Retry-After appears only if requests arrive faster than the limit (for example parallel requests)"
+              ]
+            },
+            {
+              "step": "Send data requests above the client limit",
+              "expected": [
+                "429 with Retry-After"
+              ]
+            },
+            {
+              "step": "Wait for the window and retry",
+              "expected": [
+                "Normal response again"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "USR-23",
+          "id": "IT-202611-0323",
+          "title": "Verify if password reset for a Regular User behaves neutrally",
+          "precondition": "",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST password-reset/request {companyId:{{userCompanyId}}} and {companyId:{{unknownCompanyId}}}",
+              "expected": [
+                "Both 202, identical body"
+              ]
+            },
+            {
+              "step": "POST confirm with a valid password and the used token again",
+              "expected": [
+                "400"
+              ]
+            },
+            {
+              "step": "POST confirm with newPassword of 129 characters",
+              "expected": [
+                "422"
+              ]
+            },
+            {
+              "step": "POST request with body {companyId:\"<script>\"}",
+              "expected": [
+                "202 neutral or 422; no echo of the payload"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "sheet_name": "API Client App Test Case",
+      "id": "IT-202611-0400",
+      "description": "API Client App test cases for APICenter Wave 0 (API only): client credentials, read-only enforcement, scope limits, secret handling, rate limiting.",
+      "version": 1,
+      "prerequisites": [
+        "API-only system: use Postman, curl or Playwright request. Replace every {{variable}} with the value from the QA lead (not written in this file)",
+        "Test environment with the test-only Sample module registered (system code sample, resource items, approvals) on a non-production database",
+        "Seeded accounts and clients exist per role (created by a human with the --seed-admin and --seed-client commands)",
+        "Gateway base URL {{baseUrl}} and management port {{mgmtPort}} supplied by the QA lead"
+      ],
+      "test_data": [
+        {
+          "label": "Client ID",
+          "value": "{{clientId}} - from QA lead"
+        },
+        {
+          "label": "Client Secret",
+          "value": "<Client secret - from QA lead (not written in this file)>"
+        },
+        {
+          "label": "Wrong secret",
+          "value": "<Any invalid secret - tester invents one>"
+        },
+        {
+          "label": "Scopes",
+          "value": "sample:read; sample:write only on the first-party client"
+        }
+      ],
+      "scenario": "Verify if an API Client App is limited to its registered grants and scopes.",
+      "precondition": "Clients registered by the admin (ADM client cases)",
+      "cases": [
+        {
+          "code": "CLI-01",
+          "id": "IT-202611-0401",
+          "title": "Verify if an API client app can get a read-only token with client credentials",
+          "precondition": "Client registered with sample:read and the client_credentials grant",
+          "flow": "Happy",
+          "steps": [
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=client_credentials, client_id={{clientId}}, client_secret={{clientSecret}}, scope=sample:read",
+              "expected": [
+                "200 access_token; no refresh_token",
+                "Token has client_id and scope sample:read; no user subject"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "CLI-02",
+          "id": "IT-202611-0402",
+          "title": "Verify if a client-credentials token can read data of its granted scope",
+          "precondition": "Token from CLI-01",
+          "flow": "Happy",
+          "steps": [
+            {
+              "step": "GET {{baseUrl}}/api/v1/sample/items?page=1&pageSize=10 Header Authorization: Bearer {{clientAccessToken}}",
+              "expected": [
+                "200 envelope"
+              ]
+            },
+            {
+              "step": "GET /api/v1/sample/items/{id}",
+              "expected": [
+                "200"
+              ]
+            },
+            {
+              "step": "Query audit (admin)",
+              "expected": [
+                "Client id recorded, no user"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "CLI-03",
+          "id": "IT-202611-0403",
+          "title": "Verify if client credentials cannot request write, approve or admin scopes",
+          "precondition": "",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=client_credentials, client_id={{clientId}}, client_secret={{clientSecret}}, scope=sample:write",
+              "expected": [
+                "400 invalid_request (scope not allowed for the client)"
+              ]
+            },
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=client_credentials, client_id={{clientId}}, client_secret={{clientSecret}}, scope=sample:approve",
+              "expected": [
+                "400 invalid_request (scope not allowed for the client)"
+              ]
+            },
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=client_credentials, client_id={{clientId}}, client_secret={{clientSecret}}, scope=apicenter:admin",
+              "expected": [
+                "400 invalid_request (scope not allowed for the client)"
+              ]
+            },
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=client_credentials, client_id={{clientId}}, client_secret={{clientSecret}}, scope=nosuch:read",
+              "expected": [
+                "400 invalid_scope"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "CLI-04",
+          "id": "IT-202611-0404",
+          "title": "Verify if a read-only client token cannot change data or decide approvals",
+          "precondition": "Token from CLI-01",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST items {name:\"x\", quantity:1} with the client token",
+              "expected": [
+                "403 missing_scope; nothing created"
+              ]
+            },
+            {
+              "step": "PATCH and DELETE an item",
+              "expected": [
+                "403"
+              ]
+            },
+            {
+              "step": "GET /api/v1/sample/approvals and POST approve",
+              "expected": [
+                "403"
+              ]
+            },
+            {
+              "step": "GET /api/v1/approvals/pending",
+              "expected": [
+                "403 (user token required)"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "CLI-05",
+          "id": "IT-202611-0405",
+          "title": "Verify if a client cannot reach admin endpoints",
+          "precondition": "",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "GET /api/v1/admin/clients with the client token",
+              "expected": [
+                "403"
+              ]
+            },
+            {
+              "step": "POST /api/v1/admin/systems",
+              "expected": [
+                "403"
+              ]
+            },
+            {
+              "step": "GET /api/v1/admin/audit",
+              "expected": [
+                "403"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "CLI-06",
+          "id": "IT-202611-0406",
+          "title": "Verify if wrong credentials are refused",
+          "precondition": "",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=client_credentials, client_id={{clientId}}, client_secret={{wrongSecret}}, scope=sample:read",
+              "expected": [
+                "401 invalid_client",
+                "Identical response to the unknown-client and disabled-client cases: 401, error=invalid_client, error_description \"The client credentials are invalid.\", no error_uri"
+              ]
+            },
+            {
+              "step": "POST client_credentials with client_secret omitted",
+              "expected": [
+                "400 invalid_request (client secret missing)"
+              ]
+            },
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=client_credentials, client_id=nosuchclient, client_secret={{clientSecret}}, scope=sample:read",
+              "expected": [
+                "401 invalid_client, same status, error and error_description as the wrong-secret case; no error_uri"
+              ]
+            },
+            {
+              "step": "Send the secret in the query string instead of the form body",
+              "expected": [
+                "Not accepted: 400 or 401"
+              ]
+            },
+            {
+              "step": "Disable the client as admin, then POST client_credentials with the correct secret; compare the response with the wrong-secret and unknown-client responses",
+              "expected": [
+                "Identical response to the unknown-client and disabled-client cases: 401, error=invalid_client, error_description \"The client credentials are invalid.\", no error_uri"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "CLI-07",
+          "id": "IT-202611-0407",
+          "title": "Verify if a disabled client or a rotated secret is refused",
+          "precondition": "Admin disables the client, then re-enables and rotates the secret",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=client_credentials, client_id={{clientId}}, client_secret={{clientSecret}}, scope=sample:read",
+              "expected": [
+                "401 invalid_client while disabled"
+              ]
+            },
+            {
+              "step": "Use the access token issued before disabling",
+              "expected": [
+                "401 or 403"
+              ]
+            },
+            {
+              "step": "Admin POST clients/{clientId}/secret, then use the OLD secret",
+              "expected": [
+                "401 invalid_client"
+              ]
+            },
+            {
+              "step": "Use the NEW secret",
+              "expected": [
+                "200 token"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "CLI-08",
+          "id": "IT-202611-0408",
+          "title": "Verify if a first-party client can use the password and refresh grants",
+          "precondition": "Client flagged for the password grant",
+          "flow": "Happy",
+          "steps": [
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=password, client_id={{clientId}}, username={{userCompanyId}}, password field set to {{userPassword}}, scope=\"offline_access sample:read sample:write sample:approve\"",
+              "expected": [
+                "200 with access_token, refresh_token, expires_in for the user via this client",
+                "Body has no password, email or full name"
+              ]
+            },
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=refresh_token, client_id={{clientId}}, refresh_token=R1",
+              "expected": [
+                "200 rotated pair"
+              ]
+            },
+            {
+              "step": "POST /connect/revoke token=R2 (client_id)",
+              "expected": [
+                "200"
+              ]
+            },
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=refresh_token, client_id={{clientId}}, refresh_token=R2",
+              "expected": [
+                "400 invalid_grant"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "CLI-09",
+          "id": "IT-202611-0409",
+          "title": "Verify if a client not flagged for the password grant cannot log users in",
+          "precondition": "Client with only client_credentials",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=password, client_id={{clientId}}, username={{userCompanyId}}, password field set to {{userPassword}}, scope=\"offline_access sample:read sample:write sample:approve\"",
+              "expected": [
+                "400 unauthorized_client, or 401 invalid_client; no token"
+              ]
+            },
+            {
+              "step": "Request a scope the client does not own with the password grant on a valid client",
+              "expected": [
+                "400 invalid_scope"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "CLI-10",
+          "id": "IT-202611-0410",
+          "title": "Verify if user permissions are limited by the calling client's scopes",
+          "precondition": "Client has sample:read only; user holds write rights",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=password, client_id={{clientId}}, username={{userCompanyId}}, password field set to {{userPassword}}, scope=\"offline_access sample:read sample:write\"",
+              "expected": [
+                "400 invalid_request (scope not granted to client)"
+              ]
+            },
+            {
+              "step": "Login with scope sample:read and POST items",
+              "expected": [
+                "403 missing_scope"
+              ]
+            },
+            {
+              "step": "Admin adds sample:write to the client, login again and POST items",
+              "expected": [
+                "201"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "CLI-11",
+          "id": "IT-202611-0411",
+          "title": "Verify if a deactivated system is blocked for client callers",
+          "precondition": "Admin deactivates sample",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "GET /api/v1/sample/items with the client token",
+              "expected": [
+                "404 or 403"
+              ]
+            },
+            {
+              "step": "Reactivate and retry",
+              "expected": [
+                "200"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "CLI-12",
+          "id": "IT-202611-0412",
+          "title": "Verify if client calls are rate limited per client",
+          "precondition": "Limit values from config",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "Send GET requests above the per-client limit using the client token",
+              "expected": [
+                "429 rate_limited with Retry-After"
+              ]
+            },
+            {
+              "step": "Call with a different client during the same window",
+              "expected": [
+                "Not affected"
+              ]
+            },
+            {
+              "step": "Wait for the window",
+              "expected": [
+                "200 again"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "CLI-13",
+          "id": "IT-202611-0413",
+          "title": "Verify if client inputs resist XSS, SQL-like and file payloads",
+          "precondition": "",
+          "flow": "Sad",
+          "steps": [
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=client_credentials, client_id=<script>alert(1)</script>, client_secret={{clientSecret}}, scope=sample:read",
+              "expected": [
+                "401 invalid_client; payload not echoed unescaped"
+              ]
+            },
+            {
+              "step": "POST {{baseUrl}}/connect/token (form-urlencoded) grant_type=client_credentials, client_id={{clientId}}, client_secret={{clientSecret}}, scope=sample:read' OR '1'='1",
+              "expected": [
+                "400 invalid_scope"
+              ]
+            },
+            {
+              "step": "POST multipart shell.php as image/png to /connect/token",
+              "expected": [
+                "400 or 415; nothing stored"
+              ]
+            },
+            {
+              "step": "GET items?name=' OR 1=1-- with the client token",
+              "expected": [
+                "200 empty or 422; no SQL error"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
